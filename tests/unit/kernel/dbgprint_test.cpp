@@ -22,6 +22,7 @@
 #include <rex/ppc/context.h>
 #include <rex/ppc/recompiled_code.h>
 
+#include "kernel/categories.h"
 #include "kernel_fixture.h"
 #include "kernel/title_state.h"
 
@@ -54,7 +55,8 @@ u64 Print(Caller& c, u8* base, void (*print)(PPCContext&, u8*), u32 format,
   return ctx.r3.u64;
 }
 
-std::vector<std::string> RunPrint(Level level, const std::function<void(Caller&)>& body) {
+std::vector<rex::log::CapturedMessage> RunPrint(Level level,
+                                               const std::function<void(Caller&)>& body) {
   KernelFixture fixture;
   REQUIRE(REX_SETTINGS().SetText("log.categories.title", rex::log::LevelName(level)));
   rex::log::LogCaptureSink sink;
@@ -64,13 +66,8 @@ std::vector<std::string> RunPrint(Level level, const std::function<void(Caller&)
   sink_guard.Reset();
   std::vector<rex::log::CapturedMessage> captured;
   sink.CopySince(mark, captured);
-  std::vector<std::string> texts;
-  for (const auto& message : captured) {
-    if (message.category == "title" && message.level == Level::kDev) {
-      texts.push_back(message.text);
-    }
-  }
-  return texts;
+  std::erase_if(captured, [](const auto& message) { return message.category != "title"; });
+  return captured;
 }
 
 }  // namespace
@@ -83,8 +80,10 @@ REX_TEST_CASE("DbgPrint and XamDbgPrint log the formatted text at Dev in the tit
     CHECK(Print(c, BaseOf(c), __imp__XamDbgPrint, c.AllocString("xam %d\n"), {7}) == 0);
   });
   REQUIRE(debug.size() == 2);
-  CHECK(debug[0] == "hello 42 world");
-  CHECK(debug[1] == "xam 7");
+  CHECK(debug[0].level == Level::kDev);
+  CHECK(debug[0].text == "hello 42 world");
+  CHECK(debug[1].level == Level::kDev);
+  CHECK(debug[1].text == "xam 7");
 }
 
 REX_TEST_CASE("Two DbgPrint calls form one line", "[kernel][strings][dbgprint]") {
@@ -94,7 +93,8 @@ REX_TEST_CASE("Two DbgPrint calls form one line", "[kernel][strings][dbgprint]")
     CHECK(Print(c, base, __imp__DbgPrint, c.AllocString("second %d\n"), {2}) == 0);
   });
   REQUIRE(texts.size() == 1);
-  CHECK(texts[0] == "first 1, second 2");
+  CHECK(texts[0].level == Level::kDev);
+  CHECK(texts[0].text == "first 1, second 2");
 }
 
 REX_TEST_CASE(
@@ -106,8 +106,11 @@ REX_TEST_CASE(
     CHECK(Print(c, base, __imp__DbgPrint, c.AllocString("filtered %d\n"), {1}) == 0);
     CHECK(Print(c, base, __imp__XamDbgPrint, c.AllocString("filtered %d\n"), {1}) == 0);
     CHECK(Print(c, base, __imp__DbgPrint, 0) == 0);
+    REXLOG_CAT_INFO(rex::log::title, "Info capture control");
   });
-  CHECK(texts.empty());
+  REQUIRE(texts.size() == 1);
+  CHECK(texts[0].level == Level::kInfo);
+  CHECK(texts[0].text == "Info capture control");
 }
 
 REX_TEST_CASE("DbgPrint with the title category at Info",
