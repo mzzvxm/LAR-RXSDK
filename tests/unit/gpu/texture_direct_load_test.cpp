@@ -12,6 +12,8 @@
 
 #include "rex_test.h"
 
+#include <cstring>
+#include <functional>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -47,8 +49,11 @@ class TestSharedMemory final : public rex::gpu::SharedMemory {
     InitializeCommon();
   }
 
+  unsigned uploads = 0;
+
  protected:
   bool UploadRanges(const std::vector<std::pair<rex::u32, rex::u32>>& ranges) override {
+    uploads += static_cast<unsigned>(ranges.size());
     for (const auto& [start, count] : ranges) {
       MarkRangeValid(start << GetPageSizeLog2(), count << GetPageSizeLog2(), false);
     }
@@ -86,6 +91,9 @@ class TestTextureCache final : public rex::gpu::TextureCache {
                    rex::gpu::SharedMemory& shared_memory, rex::u32 resolution_scale)
       : TextureCache(registers, settings, shared_memory, resolution_scale, resolution_scale) {}
 
+  unsigned loads = 0;
+  std::function<void()> before_watch;
+
  protected:
   class TestTexture final : public Texture {
    public:
@@ -98,7 +106,13 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   std::unique_ptr<Texture> CreateTexture(TextureKey key) override {
     return std::make_unique<TestTexture>(*this, key);
   }
-  bool LoadHostTextureDataFromResidentMemory(Texture&, bool, bool) override { return true; }
+  bool LoadHostTextureDataFromResidentMemory(Texture&, bool, bool) override {
+    ++loads;
+    if (auto interrupt = std::exchange(before_watch, nullptr)) {
+      interrupt();
+    }
+    return true;
+  }
 };
 
 constexpr rex::u32 kBasePage = 0x100;
@@ -142,7 +156,63 @@ void Resolve(Cache& c, rex::u32 first_page, rex::u32 page_count) {
   c.cache.MarkRangeAsResolved(first_page << 12, page_count << 12);
 }
 
+void SetTextureFetch(Cache& c) {
+  xenos::TextureFetch fetch{};
+  fetch.type = xenos::FetchConstantType::kTexture;
+  fetch.base_address = kBasePage;
+  fetch.dimension = xenos::DataDimension::k2DOrStacked;
+  fetch.size_2d.width = 255;
+  fetch.size_2d.height = 255;
+  fetch.pitch = 256 / 32;
+  fetch.tiled = 1;
+  fetch.format = xenos::TextureFormat::k_8_8_8_8;
+  std::memcpy(&c.registers[std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0)],
+              &fetch, sizeof(fetch));
+}
+
 }  // namespace
+
+REX_TEST_CASE_METHOD(Fixture, "a texture on a hot page uploads once until a write",
+                     "[gpu][texture]") {
+  Cache c;
+  REQUIRE(c.settings.shared_memory_hot_page_faults.Set(1));
+  REQUIRE(c.settings.shared_memory_hot_page_ms.Set(60000));
+  constexpr rex::PhysicalRange first_page{kBasePage << 12, 4096};
+  REQUIRE(c.shared.RequestRange(first_page.address, first_page.length));
+  c.title.listeners.at(0)->OnPhysicalWrite(first_page, false);
+  const unsigned uploads_before_texture = c.shared.uploads;
+  SetTextureFetch(c);
+
+  c.cache.RequestTextures(1);
+  CHECK(c.shared.uploads == uploads_before_texture + 1);
+  CHECK(c.cache.loads == 1);
+  c.cache.RequestTextures(1);
+  CHECK(c.shared.uploads == uploads_before_texture + 1);
+  CHECK(c.cache.loads == 1);
+
+  c.title.listeners.at(0)->OnPhysicalWrite(first_page, true);
+  c.cache.RequestTextures(1);
+  CHECK(c.shared.uploads == uploads_before_texture + 2);
+  CHECK(c.cache.loads == 2);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "a write between texture upload and watch forces one reload",
+                     "[gpu][texture]") {
+  Cache c;
+  SetTextureFetch(c);
+  c.cache.before_watch = [&] {
+    c.title.listeners.at(0)->OnPhysicalWrite({kBasePage << 12, 4096}, true);
+  };
+  c.cache.RequestTextures(1);
+  CHECK(c.cache.loads == 1);
+  CHECK(c.shared.uploads == 1);
+  c.cache.RequestTextures(1);
+  CHECK(c.cache.loads == 2);
+  CHECK(c.shared.uploads == 2);
+  c.cache.RequestTextures(1);
+  CHECK(c.cache.loads == 2);
+  CHECK(c.shared.uploads == 2);
+}
 
 REX_TEST_CASE("texture direct load: the key has room for the resolved flag", "[gpu][texture]") {
   TestTextureCache::TextureKey key = MakeKey();

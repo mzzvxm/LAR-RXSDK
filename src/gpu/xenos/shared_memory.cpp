@@ -484,7 +484,8 @@ bool SharedMemory::AreAllPagesValid(const std::pair<u32, u32>* ranges, size_t co
   return true;
 }
 
-bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count) {
+bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count,
+                                  bool watch_after_upload) {
   if (ranges == nullptr || !count) {
     return true;
   }
@@ -543,11 +544,12 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
     }
   }
 
-  return UploadMergedRanges(merged_ranges.data(), merged_ranges.size(), count);
+  return UploadMergedRanges(merged_ranges.data(), merged_ranges.size(), count, watch_after_upload);
 }
 
 bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t merged_count,
-                                      [[maybe_unused]] size_t request_count) {
+                                      [[maybe_unused]] size_t request_count,
+                                      bool watch_after_upload) {
   upload_ranges_.clear();
   hot_byte_ranges_.clear();
   auto append_upload_range = [this](u32 page_start, u32 page_count) {
@@ -567,10 +569,20 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
     auto lock = AcquireLock();
     const u32 now_ms = static_cast<u32>(rex::Clock::QueryHostUptimeMillis());
     const bool any_hot = AnyPageHot(now_ms);
+    const bool upload_hot_bytes = any_hot && !watch_after_upload;
     for (size_t merged_index = 0; merged_index < merged_count; ++merged_index) {
       const std::pair<u32, u32>& range = merged[merged_index];
       u32 page_first = range.first >> page_size_log2_;
       u32 page_last = (range.first + range.second - 1) >> page_size_log2_;
+      // A texture watch needs ordinary validity and write protection before the
+      // backend reads the pages. A hot byte upload cannot provide either.
+      if (any_hot && watch_after_upload) {
+        for (u32 page = page_first; page <= page_last; ++page) {
+          if (IsPageHot(page, now_ms)) {
+            page_hot_until_ms_[page] = now_ms;
+          }
+        }
+      }
       u32 block_first = page_first >> 6;
       u32 block_last = page_last >> 6;
       u32 range_start = UINT32_MAX;
@@ -578,7 +590,7 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
         u64 block_valid =
             std::atomic_ref<u64>(system_page_flags_valid_[i]).load(std::memory_order_relaxed);
         // Hot pages are handled below.
-        if (any_hot) {
+        if (upload_hot_bytes) {
           block_valid |= HotPageMask(i, now_ms);
         }
         if (i == block_first) {
@@ -619,7 +631,7 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
     // them, in which case guest memory does not have the data. Anything
     // watching such a page (a texture loaded from it) is told it may have
     // changed, since no fault will say so.
-    if (any_hot) {
+    if (upload_hot_bytes) {
       for (size_t merged_index = 0; merged_index < merged_count; ++merged_index) {
         const std::pair<u32, u32>& range = merged[merged_index];
         const u32 page_first = range.first >> page_size_log2_;
