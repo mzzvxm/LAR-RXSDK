@@ -4,6 +4,7 @@ add_executable(
   unit_tests
   test_memory.cpp
   test_title_settings.cpp
+  benchmark_pool.cpp
   crash_child_runner.cpp
   hid/xam_input_error_test.cpp
   apu/audio_system_test.cpp
@@ -22,6 +23,7 @@ add_executable(
   kernel/heap_allocation_test.cpp
   kernel/access_violation_test.cpp
   kernel/memory_budget_test.cpp
+  kernel/kernel_pool_test.cpp
   base/byte_swap_test.cpp
   base/mapped_memory_test.cpp
   base/file_mapping_test.cpp
@@ -56,7 +58,7 @@ add_executable(
   kernel/xam_input_test.cpp
   kernel/object_table_test.cpp
   kernel/shim_crt_test.cpp
-  kernel/shim_debug_test.cpp
+  kernel/title_debug_output_test.cpp
   kernel/shim_math_test.cpp
   kernel/shim_registry_test.cpp
   kernel/exports_test.cpp
@@ -76,6 +78,8 @@ add_executable(
   kernel/varargs_test.cpp
   kernel/shutdown_test.cpp
   kernel/threads_test.cpp
+  kernel/wait_spin_test.cpp
+  kernel/critical_section_benchmark_test.cpp
   kernel/files_test.cpp
   kernel/memory_test.cpp
   kernel/net_test.cpp
@@ -91,6 +95,9 @@ add_executable(
   kernel/xam_test.cpp
   kernel/xmp_test.cpp
   kernel/identity_test.cpp
+  kernel/object_resolve_benchmark_test.cpp
+  kernel/wait_poll_benchmark_test.cpp
+  kernel/irql_benchmark_test.cpp
   kernel/dbgprint_test.cpp
   kernel/interrupt_test.cpp
   kernel/dpc_test.cpp
@@ -258,6 +265,7 @@ add_executable(
   codegen/setjmp_test.cpp
   codegen/skip_lr_test.cpp
   codegen/call_usage_test.cpp
+  codegen/non_volatile_live_in_test.cpp
   codegen/function_scanner_test.cpp
   codegen/hook_scan_test.cpp
   codegen/manifest_test.cpp
@@ -364,7 +372,7 @@ target_link_libraries(
           xxHash::xxhash
           Catch2::Catch2WithMain
           SDL3::Headers
-          Vulkan::Headers
+          rex-vulkan-headers
 )
 target_compile_definitions(
   unit_tests PRIVATE REX_BUILDING_KERNEL REX_BUILDING_XAM REX_BUILDING_APP REX_BUILDING_HID
@@ -579,9 +587,13 @@ target_include_directories(
   midasm-generated-hooks PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/midasm_generated
 )
 target_link_libraries(midasm-generated-hooks PRIVATE rexkernel)
+# The test below builds this target after unit_tests writes declarations.inc, so rexglue_tests
+# leaves it out.
 set_target_properties(
-  midasm-generated-hooks PROPERTIES EXPORT_COMPILE_COMMANDS OFF RUNTIME_OUTPUT_DIRECTORY
-                                                                $<TARGET_FILE_DIR:rexkernel>
+  midasm-generated-hooks
+  PROPERTIES EXPORT_COMPILE_COMMANDS OFF
+             RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexkernel>
+             REXGLUE_BUILT_BY_TEST ON
 )
 if (UNIX AND NOT APPLE)
   rexglue_set_rpath(midasm-generated-hooks "$ORIGIN")
@@ -673,6 +685,8 @@ elseif (REXGLUE_ENABLE_SANITIZERS)
 endif ()
 # SDL_ASSERT=always_ignore makes SDL print an assert and go on instead of waiting on a dialog. A run
 # with no display reaches an SDL assert on Windows.
+# A [benchmark] case runs once here, with one sample and no warm up, to check that it runs. Its
+# figures come only from the rextest_benchmark_all target, see Benchmarks in the contributing page.
 catch_discover_tests(
   unit_tests
   DISCOVERY_MODE
@@ -681,6 +695,11 @@ catch_discover_tests(
   TEST_PREFIX
   "unit."
   ADD_TAGS_AS_LABELS
+  EXTRA_ARGS
+  --benchmark-samples
+  1
+  --benchmark-warmup-time
+  0
   PROPERTIES
   TIMEOUT
   60

@@ -35,6 +35,8 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
               "'critical section spins: ...'. For finding out whether a title ever reaches the "
               "spin loop. Off: nothing is counted and the enter path is unchanged",
               kDebugOnly);
+  REX_SETTING(std::string, debug_text_encoding, "utf8",
+              "Encoding of narrow debug text of the title", Allowed("utf8", "shift_jis"));
 
   KernelSettings();
 };

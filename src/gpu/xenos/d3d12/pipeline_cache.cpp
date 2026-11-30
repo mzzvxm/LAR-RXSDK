@@ -2875,8 +2875,9 @@ bool PipelineCache::PrepareRuntimeDescriptionForQueuedCreation(
     if (!translation->IsTranslated()) {
       std::lock_guard<std::mutex> lock(translation_request_lock_);
       if (!translation->IsTranslated()) {
+        string::StringBuffer ucode_disasm_buffer;
         translation->GetShader().AnalyzeUcode(
-            ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
+            ucode_disasm_buffer, command_processor_.GetXenosSettings().dump_shaders.Get());
         if (!TranslateAnalyzedShader(*shader_translator_, *translation, dxbc_converter_, dxc_utils_,
                                      dxc_compiler_)) {
           REXGPU_FAIL(false, "Failed to translate queued {} shader", shader_type);

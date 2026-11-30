@@ -30,6 +30,7 @@
 
 #include <rex/utility.h>
 
+#include "kernel/thread_wait.h"
 #include "kernel/title_context.h"
 #include "kernel/apu.h"
 #include <rex/assert.h>
@@ -106,9 +107,7 @@ void TitleState::ResolveRoots() {
       paths.game_writable.Get() ? filesystem::MountFlags::kWritable : filesystem::MountFlags::kNone;
   user_data_root_ = REX_PATHS().user_root.Get();
   update_data_root_ = paths.update_root.Get();
-  metadata_root_ = paths.metadata_root.GetLayer() == SettingLayer::kDefault
-                       ? std::filesystem::path()
-                       : paths.metadata_root.Get();
+  metadata_root_ = paths.metadata_root.Get();
 }
 
 filesystem::IFileSystem* TitleState::GetFileSystem() const {
@@ -210,6 +209,7 @@ Result<void> TitleState::LoadKernel() {
   Clock::SetGuestTimeScalar(1.0);
 
   platform::WidenProcessAffinity();
+  MeasureWaitSpinBound();
 
   ui_ = nullptr;
   user_language_ = ResolveUserLanguage(GetKernelSettings().user_language.Get(), ui_);
@@ -333,9 +333,9 @@ Result<void> TitleState::InstallImage() {
     function_dispatcher_->AddRecompiledCode(image_info.recompiled_code());
   }
 
-  if (!function_dispatcher_->InitializeFunctionTable(image_info.code_base, image_info.code_size,
-                                                     image_info.image_base, image_info.image_size,
-                                                     /*is_entrypoint=*/true)) {
+  if (!function_dispatcher_->InitializeFunctionTable(
+          image_info.code_base, image_info.code_size, image_info.image_base, image_info.image_size,
+          /*is_entrypoint=*/true, image_info.function_table_base)) {
     Shutdown();
     return Err(SetupError(X_STATUS_UNSUCCESSFUL, "the function table cannot be initialized"));
   }
@@ -831,10 +831,6 @@ Result<void> TitleState::CreateXAM() {
   }
   xam_->SetTitleLanguage(user_language_);
   return {};
-}
-
-void TitleState::WriteTitleDebugString(std::string_view text) {
-  REXTITLE_DEV("{}", text);
 }
 
 void TitleState::ReleaseXAMApps() {

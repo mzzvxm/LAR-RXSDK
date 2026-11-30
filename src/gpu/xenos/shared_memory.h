@@ -128,6 +128,17 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    */
   bool EnsureRangeAllocated(u32 start, u32 length) { return AllocateHostGPUMemory(start, length); }
 
+  /**
+   * Returns true when every page of the range holds the current guest data, uploaded or written by
+   * the GPU and not invalidated by the CPU since.
+   *
+   * @param lock The lock from AcquireLock, held by the caller.
+   * @param start The first byte of the range.
+   * @param length The range length in bytes.
+   * @return True when no page of the range is invalid.
+   */
+  bool IsRangeValid(const ScopeGuard& lock, u32 start, u32 length) const;
+
  protected:
   SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch, const XenosSettings& settings);
   /** Implementations call it from their initialization. */
@@ -201,6 +212,17 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    * GPU.
    */
   bool AreAllPagesValid(const std::pair<u32, u32>* ranges, size_t count);
+
+  /**
+   * Finds the pages of sorted, merged ranges that are not valid, and uploads them.
+   *
+   * @param merged The ranges as start and length pairs, in bounds, sorted and not overlapping.
+   * @param merged_count The number of ranges.
+   * @param request_count The number of ranges that were requested, for the profile plot.
+   * @return Whether the upload succeeded.
+   */
+  bool UploadMergedRanges(const std::pair<u32, u32>* merged, size_t merged_count,
+                          size_t request_count);
   u32 host_gpu_memory_sparse_granularity_log2_ = UINT32_MAX;
   std::vector<u64> host_gpu_memory_sparse_allocated_;
   u32 host_gpu_memory_sparse_allocations_ = 0;
@@ -218,7 +240,7 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
 
   // Members below are guarded by the memory watch lock.
 
-  /** Pages whose buffer contents are in sync with guest memory. */
+  /** Pages in sync with guest memory. Writers take the lock and use atomic access with readers. */
   std::vector<u64> system_page_flags_valid_;
   std::vector<u64> system_page_flags_valid_and_gpu_written_;
   u32 num_system_page_flags_ = 0;

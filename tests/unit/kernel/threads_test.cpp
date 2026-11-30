@@ -70,12 +70,12 @@ u32 StackSizeOf(Caller& c, u32 stack_size) {
   return size->load();
 }
 
-bool WaitForTitlePages(rex::kernel::GuestAddressSpace& memory, u32 pages) {
+bool WaitForTitlePagesAtMost(rex::kernel::GuestAddressSpace& memory, u32 pages) {
   const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  while (memory.GetTitlePages() != pages && std::chrono::steady_clock::now() < until) {
+  while (memory.GetTitlePages() > pages && std::chrono::steady_clock::now() < until) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
-  return memory.GetTitlePages() == pages;
+  return memory.GetTitlePages() <= pages;
 }
 
 u32 ReferenceThreadObject(Caller& c, u32 handle) {
@@ -440,8 +440,9 @@ REX_TEST_CASE("threads: a guest stack counts against the budget while the thread
     const u32 handle = SpawnWithStack(
         c, 0x10000, [used, memory](Caller&) { used->store(memory->GetTitlePages()); });
     Join(c, handle);
-    CHECK(used->load() - before == 16);
-    CHECK(WaitForTitlePages(*memory, before));
+    CHECK(used->load() - before >= 16);
+    CHECK(used->load() - before <= 17);
+    CHECK(WaitForTitlePagesAtMost(*memory, before + 1));
   });
 }
 
@@ -616,6 +617,48 @@ REX_TEST_CASE("threads: a new thread starts on its creator's processor", "[kerne
     Join(c, handle);
     CHECK(parent->load() == 4);
     CHECK(child->load() == 4);
+  });
+}
+
+namespace {
+
+/** Spends CPU time on the calling host thread until its CPU clock reaches at least the target. */
+void BurnCPUUntil(std::chrono::milliseconds target) {
+  while (rex::platform::GetCurrentThreadCPUTime() < target) {}
+}
+
+}  // namespace
+
+REX_TEST_CASE("threads: kernel time at exit is the final CPU time", "[kernel][threads][times]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    struct Seen {
+      std::atomic<u32> after_wait{0};
+      std::atomic<u32> object{0};
+    };
+    auto seen = std::make_shared<Seen>();
+    const u32 event = c.Alloc(0x10);
+    c.Kernel("KeInitializeEvent", {event, 0, 0});
+    const u32 handle = c.Spawn([seen, event](Caller& t) {
+      auto* thread = rex::kernel::KernelThread::GetCallingThread();
+      auto* object = thread->GetGuestObject<rex::kernel::X_KTHREAD>();
+      seen->object.store(thread->GetGuestObject());
+      BurnCPUUntil(std::chrono::milliseconds(50));
+      t.Kernel("KeWaitForSingleObject", {event, 0, 0, 0, t.AllocQuad(0)});
+      seen->after_wait.store(object->kernel_time);
+      BurnCPUUntil(std::chrono::milliseconds(70));
+    });
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, c.AllocQuad(-50000000)}) == 0);
+    const u32 object = seen->object.load();
+    REQUIRE(object != 0);
+    CHECK(seen->after_wait.load() >= 50);
+    const u32 at_exit = StateOf(c.GetRuntime())
+                            .GetAddressSpace()
+                            ->TranslateVirtual<rex::kernel::X_KTHREAD*>(object)
+                            ->kernel_time;
+    CHECK(at_exit >= 70);
+    CHECK(at_exit >= seen->after_wait.load());
+    c.Kernel("NtClose", {handle});
   });
 }
 

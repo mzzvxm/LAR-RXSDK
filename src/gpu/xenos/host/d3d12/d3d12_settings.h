@@ -71,8 +71,9 @@ class D3D12Settings : public SettingOwner {
               "Scale texture offsets with draw resolution");
   REX_SETTING(bool, native_stencil_value_output_intel, false,
               "Native stencil value output for Intel");
-  REX_SETTING(std::string, render_target_path, "", "Render target implementation path",
-              kInitOnly);
+  REX_SETTING(std::string, render_target_path, "",
+              "Render target implementation path, empty chooses by the adapter",
+              Allowed("", "rtv", "rov"), kInitOnly);
   REX_SETTING(bool, tiled_shared_memory, true, "Use tiled shared memory", kRequiresRestart);
   REX_SETTING(bool, texture_heaps, true,
               "Place the textures that are not render targets or depth buffers in shared 256 MB "

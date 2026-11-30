@@ -20,6 +20,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -166,6 +167,7 @@ struct SDL3InputDriver::State {
     SDL_Gamepad* sdl = nullptr;
     PadDeviceID id = kInvalidPadDeviceID;
     PadState state;
+    u16 presses = 0;
     i32 xinput_slot = -1;
   };
 
@@ -204,7 +206,6 @@ struct SDL3InputDriver::State {
   void OnButtonLocked(const SDL_Event& event);
   Controller* FindByInstance(SDL_JoystickID instance);
   Controller* FindByID(PadDeviceID id);
-  void QueuePump(const std::shared_ptr<State>& self);
   void RefreshJoysticks(const std::shared_ptr<State>& self);
   void StartIdleUpdate();
   void StopIdleUpdate();
@@ -388,6 +389,7 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
   const u16 bit = kButtonLookup[event.gbutton.button];
   if (event.gbutton.down) {
     controller->state.buttons = static_cast<u16>(controller->state.buttons | bit);
+    controller->presses = static_cast<u16>(controller->presses | bit);
   } else {
     controller->state.buttons = static_cast<u16>(controller->state.buttons & ~bit);
   }
@@ -412,16 +414,6 @@ SDL3InputDriver::State::Controller* SDL3InputDriver::State::FindByID(PadDeviceID
   return nullptr;
 }
 
-void SDL3InputDriver::State::QueuePump(const std::shared_ptr<State>& self) {
-  if (!running || !events_up || pump_queued.exchange(true)) {
-    return;
-  }
-  context->PostToUIThread([self]() {
-    SDL_PumpEvents();
-    self->pump_queued = false;
-  });
-}
-
 // Brings the pads up to date before a call reads them: on the calling thread when SDL's own update
 // is off (on_demand), by the UI thread's SDL_PumpEvents otherwise. In the first case SDL pushes the
 // resulting events through HandleEvent, which only buffers them, and DrainAndLock applies them, so
@@ -430,7 +422,16 @@ void SDL3InputDriver::State::QueuePump(const std::shared_ptr<State>& self) {
 // joystick lock.
 void SDL3InputDriver::State::RefreshJoysticks(const std::shared_ptr<State>& self) {
   if (!on_demand) {
-    QueuePump(self);
+    // The input system calls drivers while holding its state mutex. Queue the fallback pump so
+    // this call can't wait for a UI thread that is itself reading input.
+    if (running && events_up && !pump_queued.exchange(true)) {
+      context->PostToUIThread([self] {
+        if (self->running && self->events_up) {
+          SDL_PumpEvents();
+        }
+        self->pump_queued = false;
+      });
+    }
     return;
   }
   if (running && gamepad_up &&
@@ -621,6 +622,18 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
     return std::unexpected(NotConnected());
   }
   return controller->state;
+}
+
+u16 SDL3InputDriver::TakeDevicePresses(PadDeviceID id) {
+  if (!state_ || !state_->gamepad_up) {
+    return 0;
+  }
+  auto guard = state_->DrainAndLock();
+  State::Controller* controller = state_->FindByID(id);
+  if (!controller) {
+    return 0;
+  }
+  return std::exchange(controller->presses, u16{0});
 }
 
 Result<PadCapabilities> SDL3InputDriver::GetDeviceCapabilities(PadDeviceID id) {

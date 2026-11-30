@@ -201,6 +201,18 @@ class XMAContext {
   static const u32 kPcmQueueBytes = 64 * 1024;
   static const u32 kMp3BufferBytes = 8 * 1024;
 
+  /**
+   * Reports whether the read offset sits on the loop end. A loop end below the packet header means
+   * the stream has none.
+   *
+   * @param data The context data.
+   * @return True when the context loops and the read offset equals the loop end.
+   */
+  static bool IsAtLoopEnd(const XMA_CONTEXT_DATA& data) {
+    return data.loop_count > 0 && data.loop_end >= kBitsPerPacketHeader &&
+           data.input_buffer_read_offset == data.loop_end;
+  }
+
   explicit XMAContext();
   ~XMAContext();
 

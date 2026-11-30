@@ -102,7 +102,9 @@ void SharedMemory::ShutdownCommon() {
 void SharedMemory::InvalidateAllPages() {
   auto lock = AcquireLock();
 
-  std::fill(system_page_flags_valid_.begin(), system_page_flags_valid_.end(), static_cast<u64>(0));
+  for (u64& valid : system_page_flags_valid_) {
+    std::atomic_ref<u64>(valid).store(0, std::memory_order_relaxed);
+  }
   std::fill(system_page_flags_valid_and_gpu_written_.begin(),
             system_page_flags_valid_and_gpu_written_.end(), static_cast<u64>(0));
 }
@@ -110,7 +112,10 @@ void SharedMemory::InvalidateAllPages() {
 void SharedMemory::SetSystemPageFlagsValidWithGPUDataWritten() {
   auto lock = AcquireLock();
 
-  system_page_flags_valid_ = system_page_flags_valid_and_gpu_written_;
+  for (u32 i = 0; i < num_system_page_flags_; ++i) {
+    std::atomic_ref<u64>(system_page_flags_valid_[i])
+        .store(system_page_flags_valid_and_gpu_written_[i], std::memory_order_relaxed);
+  }
 }
 
 void SharedMemory::ClearCache() {
@@ -294,6 +299,32 @@ void SharedMemory::RangeWrittenByGPU(u32 start, u32 length) {
   MarkRangeValid(start, length, true);
 }
 
+bool SharedMemory::IsRangeValid(const ScopeGuard&, u32 start, u32 length) const {
+  if (length == 0 || start >= kBufferSize) {
+    return true;
+  }
+  length = std::min(length, kBufferSize - start);
+  u32 page_first = start >> page_size_log2_;
+  u32 page_last = (start + length - 1) >> page_size_log2_;
+  u32 block_first = page_first >> 6;
+  u32 block_last = page_last >> 6;
+  for (u32 i = block_first; i <= block_last; ++i) {
+    u64 range_bits = UINT64_MAX;
+    if (i == block_first) {
+      range_bits &= ~((static_cast<u64>(1) << (page_first & 63)) - 1);
+    }
+    if (i == block_last && (page_last & 63) != 63) {
+      range_bits &= (static_cast<u64>(1) << ((page_last & 63) + 1)) - 1;
+    }
+    const u64 valid =
+        std::atomic_ref<const u64>(system_page_flags_valid_[i]).load(std::memory_order_relaxed);
+    if ((valid & range_bits) != range_bits) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool SharedMemory::AllocateSparseHostGPUMemoryRange([[maybe_unused]] u32 offset_allocations,
                                                     [[maybe_unused]] u32 length_allocations) {
   REX_ASSERT_ALWAYS(
@@ -337,7 +368,8 @@ void SharedMemory::MarkRangeValid(u32 start, u32 length, bool written_by_gpu) {
           valid_bits &= ~hot_bits;
         }
       }
-      system_page_flags_valid_[i] |= valid_bits;
+      std::atomic_ref<u64> valid(system_page_flags_valid_[i]);
+      valid.store(valid.load(std::memory_order_relaxed) | valid_bits, std::memory_order_relaxed);
       u64& gpu_written = system_page_flags_valid_and_gpu_written_[i];
       gpu_written = written_by_gpu ? (gpu_written | valid_bits) : (gpu_written & ~valid_bits);
     }
@@ -511,6 +543,11 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
     }
   }
 
+  return UploadMergedRanges(merged_ranges.data(), merged_ranges.size(), count);
+}
+
+bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t merged_count,
+                                      [[maybe_unused]] size_t request_count) {
   upload_ranges_.clear();
   hot_byte_ranges_.clear();
   auto append_upload_range = [this](u32 page_start, u32 page_count) {
@@ -530,14 +567,16 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
     auto lock = AcquireLock();
     const u32 now_ms = static_cast<u32>(rex::Clock::QueryHostUptimeMillis());
     const bool any_hot = AnyPageHot(now_ms);
-    for (const std::pair<u32, u32>& range : merged_ranges) {
+    for (size_t merged_index = 0; merged_index < merged_count; ++merged_index) {
+      const std::pair<u32, u32>& range = merged[merged_index];
       u32 page_first = range.first >> page_size_log2_;
       u32 page_last = (range.first + range.second - 1) >> page_size_log2_;
       u32 block_first = page_first >> 6;
       u32 block_last = page_last >> 6;
       u32 range_start = UINT32_MAX;
       for (u32 i = block_first; i <= block_last; ++i) {
-        u64 block_valid = system_page_flags_valid_[i];
+        u64 block_valid =
+            std::atomic_ref<u64>(system_page_flags_valid_[i]).load(std::memory_order_relaxed);
         // Hot pages are handled below.
         if (any_hot) {
           block_valid |= HotPageMask(i, now_ms);
@@ -581,7 +620,8 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
     // watching such a page (a texture loaded from it) is told it may have
     // changed, since no fault will say so.
     if (any_hot) {
-      for (const std::pair<u32, u32>& range : merged_ranges) {
+      for (size_t merged_index = 0; merged_index < merged_count; ++merged_index) {
+        const std::pair<u32, u32>& range = merged[merged_index];
         const u32 page_first = range.first >> page_size_log2_;
         const u32 page_last = (range.first + range.second - 1) >> page_size_log2_;
         u32 run_first = UINT32_MAX;
@@ -610,9 +650,8 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
     }
   }
 
-  REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_count", static_cast<u32>(count));
-  REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_merged_count",
-                   static_cast<u32>(merged_ranges.size()));
+  REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_count", static_cast<u32>(request_count));
+  REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_merged_count", static_cast<u32>(merged_count));
   REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_upload_count",
                    static_cast<u32>(upload_ranges_.size()));
 
@@ -639,8 +678,22 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
 }
 
 bool SharedMemory::RequestRange(u32 start, u32 length) {
-  std::pair<u32, u32> range(start, length);
-  return RequestRanges(&range, 1);
+  if (!length) {
+    return true;
+  }
+  if (start > kBufferSize || (kBufferSize - start) < length) {
+    return false;
+  }
+
+  const std::pair<u32, u32> range(start, length);
+  if (settings_.shared_memory_request_fast_path.Get() && AreAllPagesValid(&range, 1)) {
+    return true;
+  }
+  REX_PROFILE_SCOPE("gpu");
+  if (!AllocateHostGPUMemory(start, length)) {
+    return false;
+  }
+  return UploadMergedRanges(&range, 1, 1);
 }
 
 PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_range) {
@@ -705,7 +758,8 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
     if (i == block_last && (page_last & 63) != 63) {
       invalidate_bits &= (static_cast<u64>(1) << ((page_last & 63) + 1)) - 1;
     }
-    system_page_flags_valid_[i] &= ~invalidate_bits;
+    std::atomic_ref<u64> valid(system_page_flags_valid_[i]);
+    valid.store(valid.load(std::memory_order_relaxed) & ~invalidate_bits, std::memory_order_relaxed);
     system_page_flags_valid_and_gpu_written_[i] &= ~invalidate_bits;
   }
 

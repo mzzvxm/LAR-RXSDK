@@ -838,7 +838,16 @@ u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
     REXXAM_INFO("[online-diag] XNetXnAddrToInAddr -> vip 10.0.0.{}", vip_host & 0xFF);
     return 0;
   }
-  return 1;
+  if (!xn_addr || !in_addr) {
+    return 1;
+  }
+  u32 addr = 0;
+  std::memcpy(&addr, &xn_addr->inaOnline, sizeof(addr));
+  if (!addr) {
+    std::memcpy(&addr, &xn_addr->ina, sizeof(addr));
+  }
+  std::memcpy(in_addr.GetHostPtr(), &addr, sizeof(addr));
+  return addr ? 0 : 1;
 }
 
 // Does the reverse of the above. in_addr is the IN_ADDR by value (host order virtual ip).
@@ -1224,6 +1233,14 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
     socket->socket.SetOption(SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
   }
 #endif
+
+  const u32 requested_port = native_name.sin_port;
+  if (!online && requested_port > 0 && requested_port < 1024) {
+    native_name.sin_port = static_cast<u16>(requested_port + 10000);
+    REXXAM_WARN("NetDll_bind: port {} requires privileges, remapping to port {}", requested_port,
+                requested_port + 10000);
+  }
+
   kernel::X_STATUS status = socket->Bind(&native_name, namelen);
   if (kernel::XFAILED(status) && !online) {
     CurrentThread().SetLastError(IsValidNameLength(namelen) ? CallError(*socket) : kWSAEFAULT);
