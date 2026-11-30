@@ -60,7 +60,7 @@ struct Device {
   rex::hid::PadDevice pad;
   bool synthetic = false; /**< Keyboard and mouse and the idle pad take no ordinal. */
   bool counts = true;     /**< Counts as a connected pad of its user. */
-  u16 seen_buttons = 0;   /**< The buttons down at the last read. */
+  u16 seen_buttons = 0;   /**< The last observed levels and consumed press edges. */
   u32 ordinal = 0;
 };
 

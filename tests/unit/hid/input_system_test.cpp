@@ -490,6 +490,29 @@ REX_TEST_CASE("a held pad button is one press", "[hid]") {
   });
 }
 
+REX_TEST_CASE("a pad edge that arrives after the state read is reported once", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    auto& driver = g_fake[0];
+    driver.devices = {MakePad(1, 0)};
+    driver.states[1] = Buttons(0);
+    REQUIRE(*input.TakePadPresses(0) == 0);
+    // The next level snapshot still sees up. The edge drain observes the event
+    // and refreshes the driver's snapshot for the following read.
+    driver.before_take_presses = [&] {
+      driver.states[1] = Buttons(rex::hid::kPadA);
+      driver.presses[1] = rex::hid::kPadA;
+    };
+    CHECK(*input.TakePadPresses(0) == rex::hid::kPadA);
+    CHECK(*input.TakePadPresses(0) == 0);
+    CHECK(*input.TakePadPresses(0) == 0);
+    driver.states[1] = Buttons(0);
+    CHECK(*input.TakePadPresses(0) == 0);
+    driver.states[1] = Buttons(rex::hid::kPadA);
+    driver.presses[1] = rex::hid::kPadA;
+    CHECK(*input.TakePadPresses(0) == rex::hid::kPadA);
+  });
+}
+
 REX_TEST_CASE("a press seen by a state read is still taken", "[hid]") {
   Run("fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};

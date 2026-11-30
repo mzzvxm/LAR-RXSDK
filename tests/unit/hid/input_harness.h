@@ -45,6 +45,7 @@ struct FakeState {
   std::vector<rex::hid::PadDevice> devices;
   std::map<u64, rex::hid::PadState> states;
   std::map<u64, u16> presses;
+  std::function<void()> before_take_presses;
   u64 revision = 1;
   u32 enumerations = 0; /**< How often InputSystem called EnumerateDevices. */
   std::vector<rex::hid::PadVibration> vibrations;
@@ -79,6 +80,9 @@ class FakeDriver final : public rex::hid::IInputDriver {
     return found->second;
   }
   u16 TakeDevicePresses(rex::hid::PadDeviceID id) override {
+    if (auto queue_event = std::exchange(g_fake[N].before_take_presses, nullptr)) {
+      queue_event();
+    }
     return std::exchange(g_fake[N].presses[id.value], u16{0});
   }
   rex::Result<rex::hid::PadCapabilities> GetDeviceCapabilities(rex::hid::PadDeviceID) override {

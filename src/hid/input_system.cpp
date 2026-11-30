@@ -274,8 +274,11 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
     u16 pressed = sources[key.source]->TakeDevicePresses(key.id);
     for (detail::Device& device : devices) {
       if (device.key == key) {
+        // An edge may arrive after the state snapshot. Remember it for the next
+        // level check, which would otherwise synthesize the same edge.
+        const u16 reported_buttons = static_cast<u16>(state->buttons | pressed);
         pressed |= static_cast<u16>(state->buttons & ~device.seen_buttons);
-        device.seen_buttons = state->buttons;
+        device.seen_buttons = reported_buttons;
         break;
       }
     }
