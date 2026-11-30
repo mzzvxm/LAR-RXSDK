@@ -2443,19 +2443,20 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
           bound_depth_and_color_render_target_formats, &pipeline_handle, &root_signature)) {
     return false;
   }
-  if (GetXenosSettings().async_shader_compilation.Get()) {
-    // Left out until the pipeline is ready, unless it's ready within the
-    // frame's waiting budget.
-    if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr &&
-        (!AwaitAsyncPipeline(pipeline_handle) ||
-         pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr)) {
-      // A pipeline that failed to be created stays left out, but the frame
-      // isn't incomplete for it - it would never be complete again.
-      if (!pipeline_cache_->HasAsyncPipelineCreationFailed(pipeline_handle)) {
-        frame_left_out_async_pipeline_draw_ = true;
-      }
-      return true;
+  const bool async_enabled = GetXenosSettings().async_shader_compilation.Get();
+  if (!async_pipeline::CanRecordDraw(
+          pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) != nullptr, async_enabled,
+          [&] {
+            return AwaitAsyncPipeline(pipeline_handle) &&
+                   pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) != nullptr;
+          })) {
+    // Failed creation leaves the draw out without holding later presents.
+    if (async_enabled && !pipeline_cache_->HasAsyncPipelineCreationFailed(pipeline_handle)) {
+      frame_left_out_async_pipeline_draw_ = true;
     }
+    return true;
+  }
+  if (async_enabled || !root_signature) {
     // A pipeline created asynchronously gets its root signature on the
     // creation thread, stored before the pipeline, possibly after
     // ConfigurePipeline returned.
@@ -3856,12 +3857,14 @@ bool D3D12CommandProcessor::CanEndSubmissionImmediately() const {
 bool D3D12CommandProcessor::AwaitAsyncPipeline(void* pipeline_handle) {
   // A draw in an occlusion query whose pipeline an earlier draw queued waits (outside the budget)
   // rather than being left out, which the query would count as hidden.
-  if (IsOcclusionQueryActive()) {
-    return pipeline_cache_->AwaitAsyncPipelineCreation(pipeline_handle,
-                                                       async_pipeline::kOcclusionQueryWaitUs);
+  const bool in_occlusion_query = IsOcclusionQueryActive();
+  const u64 timeout_us =
+      async_pipeline::GetDrawWaitUs(in_occlusion_query,
+                                    GetXenosSettings().async_pipeline_wait_budget_ms.Get(),
+                                    frame_async_pipeline_wait_us_);
+  if (in_occlusion_query) {
+    return pipeline_cache_->AwaitAsyncPipelineCreation(pipeline_handle, timeout_us);
   }
-  const u64 timeout_us = async_pipeline::GetBudgetedWaitUs(
-      GetXenosSettings().async_pipeline_wait_budget_ms.Get(), frame_async_pipeline_wait_us_);
   if (!timeout_us) {
     return false;
   }

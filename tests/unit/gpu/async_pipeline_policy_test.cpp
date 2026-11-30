@@ -19,6 +19,30 @@ using namespace rex::gpu::async_pipeline;
 using std::chrono::milliseconds;
 using std::chrono::steady_clock;
 
+REX_TEST_CASE("a missing pipeline cannot record a draw in either compilation mode",
+              "[gpu][async_pipeline]") {
+  unsigned waits = 0;
+  auto failed = [&] {
+    ++waits;
+    return false;
+  };
+  CHECK_FALSE(CanRecordDraw(false, false, failed));
+  CHECK(waits == 0);
+  CHECK_FALSE(CanRecordDraw(false, true, failed));
+  CHECK(waits == 1);
+  CHECK(CanRecordDraw(true, false, failed));
+  CHECK(CanRecordDraw(true, true, failed));
+  CHECK(waits == 1);
+  CHECK(CanRecordDraw(false, true, [] { return true; }));
+}
+
+REX_TEST_CASE("an occlusion draw can wait after the ordinary pipeline budget is spent",
+              "[gpu][async_pipeline]") {
+  CHECK(GetDrawWaitUs(false, 4, 3000) == 1000);
+  CHECK(GetDrawWaitUs(false, 4, 4000) == 0);
+  CHECK(GetDrawWaitUs(true, 4, 4000) == kOcclusionQueryWaitUs);
+}
+
 REX_TEST_CASE("A budget of 0 leaves every draw out at once", "[gpu][async_pipeline]") {
   CHECK(GetBudgetedWaitUs(0, 0) == 0);
   CHECK(GetBudgetedWaitUs(0, 12345) == 0);

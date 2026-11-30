@@ -45,6 +45,20 @@ constexpr u64 GetBudgetedWaitUs(i32 budget_ms, u64 waited_us) {
   return waited_us >= budget_us ? 0 : budget_us - waited_us;
 }
 
+/** An occlusion-query draw can wait outside the frame's ordinary budget. */
+constexpr u64 GetDrawWaitUs(bool in_occlusion_query, i32 budget_ms, u64 waited_us) {
+  return in_occlusion_query ? kOcclusionQueryWaitUs : GetBudgetedWaitUs(budget_ms, waited_us);
+}
+
+/**
+ * A draw needs a valid pipeline before it can record work or claim memory writes.
+ * The wait callback returns true only if a pipeline state is available after the wait.
+ */
+template <typename Wait>
+bool CanRecordDraw(bool has_pipeline, bool async_enabled, Wait&& wait) {
+  return has_pipeline || (async_enabled && wait());
+}
+
 /**
  * Decides whether a frame's present is skipped, so the previous picture stays, because draws were
  * left out of it for pipelines that were not ready (a presented frame shows the objects of those
