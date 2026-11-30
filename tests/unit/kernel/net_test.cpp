@@ -450,14 +450,48 @@ REX_TEST_CASE("net: a bind to a port in use fails with WSAEADDRINUSE", "[kernel]
   });
 }
 
-REX_TEST_CASE("net: a bind to a privileged port binds the port 10000 above it", "[kernel][net]") {
+REX_TEST_CASE("net: the offline title address reaches its low-port listener", "[kernel][net]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kTitlePort = 1000;
+#if REX_PLATFORM_WIN32
+    constexpr u32 kExpectedPort = kTitlePort;
+#else
+    constexpr u32 kExpectedPort = kTitlePort + 10000;
+#endif
     REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
-    const u32 datagram = c.XAM("NetDll_socket", {0, 2, 2, 17});
-    REQUIRE(c.XAM("NetDll_bind", {0, datagram, LoopbackAddress(c, 987), 16}) == 0);
-    CHECK(PortOf(c, datagram) == 10987);
-    CHECK(c.XAM("NetDll_closesocket", {0, datagram}) == 0);
+    const u32 receiver = c.XAM("NetDll_socket", {0, 2, 2, 17});
+    const u32 sender = c.XAM("NetDll_socket", {0, 2, 2, 17});
+    REQUIRE(receiver != kSocketError);
+    REQUIRE(sender != kSocketError);
+    REQUIRE(c.XAM("NetDll_bind", {0, receiver, LoopbackAddress(c, kTitlePort), 16}) == 0);
+    Nonblocking(c, receiver);
+    const u32 address = c.Alloc(36);
+    REQUIRE(c.XAM("NetDll_XNetGetTitleXnAddr", {0, address}) == 4);
+    const u32 advertised_ip = c.Load32(address + 4);
+    const u32 advertised_port = c.Load32(address + 8) >> 16;
+    CHECK(advertised_ip == kLoopback);
+    CHECK(PortOf(c, receiver) == kExpectedPort);
+    CHECK(advertised_port == PortOf(c, receiver));
+    const u32 destination = c.Alloc(16);
+    c.Store32(destination, 0x00020000 | advertised_port);
+    c.Store32(destination + 4, advertised_ip);
+    const u32 sent = c.Alloc(4);
+    const u32 received = c.Alloc(4);
+    c.Store32(sent, 0x12345678u);
+    REQUIRE(c.XAM("NetDll_sendto", {0, sender, sent, 4, 0, destination, 16}) == 4);
+    u32 count = kSocketError;
+    for (int attempt = 0; attempt < 100 && count == kSocketError; ++attempt) {
+      count = c.XAM("NetDll_recvfrom", {0, receiver, received, 4, 0, 0, 0});
+      if (count == kSocketError) {
+        REQUIRE(c.XAM("NetDll_WSAGetLastError") == kWSAEWOULDBLOCK);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+    CHECK(count == 4);
+    CHECK(c.Load32(received) == 0x12345678u);
+    CHECK(c.XAM("NetDll_closesocket", {0, sender}) == 0);
+    CHECK(c.XAM("NetDll_closesocket", {0, receiver}) == 0);
     CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
   });
 }

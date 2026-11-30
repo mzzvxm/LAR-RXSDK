@@ -76,6 +76,17 @@ using namespace rex::kernel;
 
 namespace {
 
+constexpr u16 kTitlePort = 1000;
+
+u16 OfflinePort(u16 port) {
+#if REX_PLATFORM_WIN32
+  return port;
+#else
+  // Reserve a predictable unprivileged endpoint for Unix hosts that reserve low ports.
+  return port > 0 && port < 1024 ? static_cast<u16>(port + 10000) : port;
+#endif
+}
+
 kernel::ICallingThread& CurrentThread() {
   return *CurrentTitle().threads.GetCallingThread();
 }
@@ -717,7 +728,7 @@ u32 NetDll_XNetGetTitleXnAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
   addr_ptr.Zero();
 
   u32 my_ip = INADDR_LOOPBACK;
-  u16 game_port = 1000;
+  u16 game_port = kTitlePort;
   if (OnlineClient::Enabled()) {
     auto& client = OnlineClient::Get();
     client.EnsureStarted();
@@ -760,6 +771,9 @@ u32 NetDll_XNetGetTitleXnAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
         REXXAM_WARN("[mcla-online] {}", disabled.error().message);
       }
     }
+  }
+  if (!OnlineClient::Enabled()) {
+    game_port = OfflinePort(game_port);
   }
   addr_ptr->ina.s_addr = htonl(my_ip);
   addr_ptr->inaOnline.s_addr = htonl(my_ip);
@@ -1234,11 +1248,14 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
   }
 #endif
 
-  const u32 requested_port = native_name.sin_port;
-  if (!online && requested_port > 0 && requested_port < 1024) {
-    native_name.sin_port = static_cast<u16>(requested_port + 10000);
-    REXXAM_WARN("NetDll_bind: port {} requires privileges, remapping to port {}", requested_port,
-                requested_port + 10000);
+  if (!online) {
+    const u16 requested_port = native_name.sin_port;
+    const u16 host_port = OfflinePort(requested_port);
+    if (host_port != requested_port) {
+      native_name.sin_port = host_port;
+      REXXAM_WARN("NetDll_bind: mapping offline port {} to unprivileged port {}", requested_port,
+                  host_port);
+    }
   }
 
   kernel::X_STATUS status = socket->Bind(&native_name, namelen);
