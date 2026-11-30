@@ -25,6 +25,7 @@
 #include "kernel/xma/packet.h"
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
+#include <rex/math.h>
 #include <rex/platform.h>
 #include <rex/memory/stream.h>
 #include <rex/platform/sync.h>
@@ -50,6 +51,15 @@ XMAContext::~XMAContext() {
   }
   if (av_frame_) {
     av_frame_free(&av_frame_);
+  }
+  if (mp3_context_) {
+    avcodec_free_context(&mp3_context_);
+  }
+  if (mp3_frame_) {
+    av_frame_free(&mp3_frame_);
+  }
+  if (mp3_packet_) {
+    av_packet_free(&mp3_packet_);
   }
 }
 
@@ -123,20 +133,22 @@ bool XMAContext::Work() {
   while (remaining_subframe_blocks_in_output_buffer_ >= minimum_subframe_decode_count) {
     const u32 pre_decode_offset = data.input_buffer_read_offset;
     const u8 pre_remaining_subframes = current_frame_remaining_subframes_;
+    const u32 pre_pcm_progress = pcm_progress_;
 
     Decode(&data);
     Consume(&output_rb, &data);
 
     if (!data.IsAnyInputBufferValid() || data.error_status == 4) {
-      // Don't abandon a partly handed out frame (Xenia Canary 6bef1fbed, Herman S.): Consume() hands
-      // out at most subframe_decode_count blocks per pass, so the pass that runs out of input often
-      // leaves the rest of the frame. is_enabled_ is cleared and only a kick sets it again, so
-      // nothing else would deliver it: the frame was lost (a long stream lost one every 10-20 s).
+      // Don't abandon a partly handed out frame (Xenia Canary 6bef1fbed, Herman S.): Consume()
+      // hands out at most subframe_decode_count blocks per pass, so the pass that runs out of input
+      // often leaves the rest of the frame. is_enabled_ is cleared and only a kick sets it again,
+      // so nothing else would deliver it: the frame was lost (a long stream lost one every 10-20
+      // s).
       if (current_frame_remaining_subframes_ == 0) {
         break;
       }
     } else if (pre_remaining_subframes == 0 && data.input_buffer_read_offset == pre_decode_offset &&
-               current_frame_remaining_subframes_ == 0) {
+               current_frame_remaining_subframes_ == 0 && pcm_progress_ == pre_pcm_progress) {
       // A pass that moved nothing and produced nothing would repeat forever on the thread that
       // kicked the context (Xenia Canary ade7e610b, Herman S.).
       break;
@@ -202,6 +214,12 @@ void XMAContext::ResetDecoderState() {
   current_frame_remaining_subframes_ = 0;
   loop_frame_output_limit_ = 0;
   loop_start_skip_pending_ = false;
+  pcm_queue_bytes_ = 0;
+  pcm_passthrough_ = false;
+  mp3_buffer_bytes_ = 0;
+  if (mp3_context_) {
+    avcodec_flush_buffers(mp3_context_);
+  }
 }
 
 void XMAContext::Disable() {
@@ -544,15 +562,298 @@ bool XMAContext::DecodePacket(AVCodecContext* av_context, const AVPacket* av_pac
   return true;
 }
 
+bool XMAContext::IsPcmPassthroughPacket(const u8* packet) {
+  const u32 magic = (static_cast<u32>(packet[0]) << 24) | (static_cast<u32>(packet[1]) << 16) |
+                    (static_cast<u32>(packet[2]) << 8) | packet[3];
+  if (magic != kPcmPacketMagic) {
+    return false;
+  }
+  // The magic alone is one XMA packet in 2^32; the sample count, the codec and
+  // the channel byte take that down far enough to be safe on a path every sound
+  // in the title travels through.
+  const u32 sample_count = (static_cast<u32>(packet[4]) << 8) | packet[5];
+  const u8 codec = packet[6];
+  const u8 channel = packet[7];
+  if (codec <= kPcmCodecMp3 && channel <= 1 && sample_count != 0 &&
+      sample_count <= kPcmMaxSamplesPerPacket) {
+    return true;
+  }
+  REXAPU_WARN("XMAContext: 'LPCM' packet rejected (samples {}, codec {}, channel {})", sample_count,
+              codec, channel);
+  return false;
+}
+
+void XMAContext::PushPcmBytes(const u8* be_samples, u32 bytes) {
+  if (pcm_queue_bytes_ + bytes > pcm_queue_.size()) {
+    REXAPU_ERROR("XMAContext {}: passthrough queue overflow ({} + {})", GetID(), pcm_queue_bytes_,
+                 bytes);
+    return;
+  }
+  std::memcpy(pcm_queue_.data() + pcm_queue_bytes_, be_samples, bytes);
+  pcm_queue_bytes_ += bytes;
+}
+
+void XMAContext::PushHostSample(i32 sample) {
+  if (pcm_queue_bytes_ + kBytesPerSample > pcm_queue_.size()) {
+    return;
+  }
+  const i16 clamped = static_cast<i16>(std::clamp(sample, -32768, 32767));
+  const i16 swapped = rex::byte_swap(clamped);
+  std::memcpy(pcm_queue_.data() + pcm_queue_bytes_, &swapped, kBytesPerSample);
+  pcm_queue_bytes_ += kBytesPerSample;
+}
+
+void XMAContext::AppendRawPcm(const u8* packet, u32 sample_count) {
+  // Already big-endian int16, which is exactly what raw_frame_ holds.
+  PushPcmBytes(packet + kPcmPacketHeaderBytes,
+               std::min(sample_count * kBytesPerSample, kPcmBytesPerPacket));
+}
+
+namespace {
+
+const i32 kImaStep[89] = {
+    7,     8,     9,     10,    11,    12,    13,    14,    16,    17,    19,   21,    23,
+    25,    28,    31,    34,    37,    41,    45,    50,    55,    60,    66,   73,    80,
+    88,    97,    107,   118,   130,   143,   157,   173,   190,   209,   230,  253,   279,
+    307,   337,   371,   408,   449,   494,   544,   598,   658,   724,   796,  876,   963,
+    1060,  1166,  1282,  1411,  1552,  1707,  1878,  2066,  2272,  2499,  2749, 3024,  3327,
+    3660,  4026,  4428,  4871,  5358,  5894,  6484,  7132,  7845,  8630,  9493, 10442, 11487,
+    12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767};
+
+const i32 kImaIndex[16] = {-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8};
+
+// MPEG-1 Layer III only: the bank writer never emits anything else.
+u32 Mp3FrameLength(const u8* p, u32 available) {
+  static const u32 kBitrate[16] = {0,   32,  40,  48,  56,  64,  80,  96,
+                                   112, 128, 160, 192, 224, 256, 320, 0};
+  static const u32 kSampleRate[4] = {44100, 48000, 32000, 0};
+  if (available < 4 || p[0] != 0xFF || (p[1] & 0xE0) != 0xE0) {
+    return 0;
+  }
+  const u32 version = (p[1] >> 3) & 3;
+  const u32 layer = (p[1] >> 1) & 3;
+  const u32 bitrate_index = p[2] >> 4;
+  const u32 rate_index = (p[2] >> 2) & 3;
+  const u32 padding = (p[2] >> 1) & 1;
+  if (version != 3 || layer != 1 || bitrate_index == 0 || bitrate_index == 15 || rate_index == 3) {
+    return 0;
+  }
+  return (144 * kBitrate[bitrate_index] * 1000 / kSampleRate[rate_index]) + padding;
+}
+
+}  // namespace
+
+void XMAContext::AppendImaAdpcm(const u8* packet, u32 sample_count) {
+  const u8* block = packet + kPcmPacketHeaderBytes;
+  i32 predictor = static_cast<i16>((block[0] << 8) | block[1]);
+  i32 index = std::clamp<i32>(block[2], 0, 88);
+
+  PushHostSample(predictor);
+  for (u32 i = 0; i + 1 < sample_count; ++i) {
+    const u32 byte_index = 4 + (i >> 1);
+    if (byte_index >= kPcmBytesPerPacket) {
+      break;
+    }
+    const u8 byte = block[byte_index];
+    const u8 code = (i & 1) ? (byte >> 4) : (byte & 0x0F);
+
+    const i32 step = kImaStep[index];
+    i32 delta = step >> 3;
+    if (code & 4)
+      delta += step;
+    if (code & 2)
+      delta += step >> 1;
+    if (code & 1)
+      delta += step >> 2;
+
+    predictor = (code & 8) ? predictor - delta : predictor + delta;
+    predictor = std::clamp(predictor, -32768, 32767);
+    index = std::clamp(index + kImaIndex[code], 0, 88);
+    PushHostSample(predictor);
+  }
+}
+
+bool XMAContext::PrepareMp3Decoder() {
+  if (mp3_context_) {
+    return true;
+  }
+  const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_MP3);
+  if (!codec) {
+    REXAPU_ERROR("XMAContext {}: no MP3 decoder in this ffmpeg build", GetID());
+    return false;
+  }
+  mp3_context_ = avcodec_alloc_context3(codec);
+  if (!mp3_context_ || avcodec_open2(mp3_context_, codec, nullptr) < 0) {
+    REXAPU_ERROR("XMAContext {}: failed to open the MP3 decoder", GetID());
+    return false;
+  }
+  mp3_frame_ = av_frame_alloc();
+  mp3_packet_ = av_packet_alloc();
+  return mp3_frame_ && mp3_packet_;
+}
+
+void XMAContext::AppendMp3Payload(const u8* packet) {
+  const u32 payload_bytes = std::min<u32>((static_cast<u32>(packet[8]) << 8) | packet[9],
+                                          kBytesPerPacket - kMp3PacketHeaderBytes);
+  mp3_channel_ = packet[7];
+
+  if (mp3_buffer_bytes_ + payload_bytes > mp3_buffer_.size()) {
+    // Only reachable if the queue stayed full long enough to stall the drain;
+    // dropping the backlog costs a frame and keeps the stream moving.
+    REXAPU_WARN("XMAContext {}: MP3 buffer overflow, dropping {} buffered bytes", GetID(),
+                mp3_buffer_bytes_);
+    mp3_buffer_bytes_ = 0;
+  }
+  std::memcpy(mp3_buffer_.data() + mp3_buffer_bytes_, packet + kMp3PacketHeaderBytes,
+              payload_bytes);
+  mp3_buffer_bytes_ += payload_bytes;
+}
+
+bool XMAContext::DrainMp3Frames() {
+  if (!PrepareMp3Decoder()) {
+    return false;
+  }
+
+  bool decoded_any = false;
+  while (true) {
+    // Resync: skip anything that is not a frame header.
+    u32 skip = 0;
+    u32 frame_length = 0;
+    while (skip + 4 <= mp3_buffer_bytes_) {
+      frame_length = Mp3FrameLength(mp3_buffer_.data() + skip, mp3_buffer_bytes_ - skip);
+      if (frame_length) {
+        break;
+      }
+      ++skip;
+    }
+    if (skip) {
+      mp3_buffer_bytes_ -= skip;
+      std::memmove(mp3_buffer_.data(), mp3_buffer_.data() + skip, mp3_buffer_bytes_);
+    }
+    if (!frame_length || frame_length > mp3_buffer_bytes_) {
+      break;  // Header not seen yet, or the frame is still being streamed in.
+    }
+    // Leave room for the frame this decode will produce.
+    if (pcm_queue_bytes_ + kMp3SamplesPerFrame * kBytesPerSample > pcm_queue_.size()) {
+      break;
+    }
+
+    mp3_packet_->data = mp3_buffer_.data();
+    mp3_packet_->size = static_cast<int>(frame_length);
+    if (DecodePacket(mp3_context_, mp3_packet_, mp3_frame_)) {
+      const u32 channels = static_cast<u32>(mp3_context_->channels);
+      const u32 channel = std::min<u32>(mp3_channel_, channels ? channels - 1 : 0);
+      const int samples = mp3_frame_->nb_samples;
+      if (mp3_frame_->format == AV_SAMPLE_FMT_FLTP) {
+        const auto* in = reinterpret_cast<const float*>(mp3_frame_->data[channel]);
+        for (int i = 0; i < samples; ++i) {
+          PushHostSample(static_cast<i32>(rex::clamp_float(in[i], -1.0f, 1.0f) * 32767.0f));
+        }
+      } else if (mp3_frame_->format == AV_SAMPLE_FMT_S16P) {
+        const auto* in = reinterpret_cast<const i16*>(mp3_frame_->data[channel]);
+        for (int i = 0; i < samples; ++i) {
+          PushHostSample(in[i]);
+        }
+      } else {
+        REXAPU_ERROR("XMAContext {}: unexpected MP3 sample format {}", GetID(),
+                     static_cast<int>(mp3_frame_->format));
+      }
+      decoded_any = true;
+    }
+
+    mp3_buffer_bytes_ -= frame_length;
+    std::memmove(mp3_buffer_.data(), mp3_buffer_.data() + frame_length, mp3_buffer_bytes_);
+  }
+  return decoded_any;
+}
+
+// Hands one passthrough packet to the queue and steps the input cursor to the
+// next packet. Frames are pulled back out by EmitPcmFrame, so the subframe and
+// Consume machinery downstream sees exactly what a decoded XMA frame produces.
+void XMAContext::DecodePcmPassthrough(XMA_CONTEXT_DATA* data, const u8* packet, u32 packet_index,
+                                      u32 current_input_packet_count) {
+  const u32 sample_count = (static_cast<u32>(packet[4]) << 8) | packet[5];
+  const u8 codec = packet[6];
+
+  if (!pcm_passthrough_) {
+    pcm_passthrough_ = true;
+    // Any XMA tail belongs to a different stream.
+    carry_valid_ = false;
+    pcm_queue_bytes_ = 0;
+    mp3_buffer_bytes_ = 0;
+    REXAPU_INFO("XMAContext {}: passthrough engaged (codec {}, rate id {}, stereo {})", GetID(),
+                codec, static_cast<u32>(data->sample_rate), static_cast<u32>(data->is_stereo));
+  }
+
+  switch (codec) {
+    case kPcmCodecRaw:
+      AppendRawPcm(packet, sample_count);
+      break;
+    case kPcmCodecIma:
+      AppendImaAdpcm(packet, sample_count);
+      break;
+    case kPcmCodecMp3:
+      AppendMp3Payload(packet);
+      DrainMp3Frames();
+      break;
+    default:
+      break;
+  }
+
+  const u32 next_packet_index = packet_index + 1;
+  if (next_packet_index < current_input_packet_count) {
+    data->input_buffer_read_offset = (next_packet_index * kBitsPerPacket) + kBitsPerPacketHeader;
+  } else {
+    SwapInputBuffer(data);
+  }
+
+  ++pcm_progress_;
+  EmitPcmFrame(data);
+}
+
+bool XMAContext::EmitPcmFrame(const XMA_CONTEXT_DATA* data) {
+  const u32 frame_bytes = kBytesPerFrameChannel << data->is_stereo;
+  if (pcm_queue_bytes_ < frame_bytes) {
+    return false;
+  }
+
+  std::memcpy(raw_frame_.data(), pcm_queue_.data(), frame_bytes);
+  pcm_queue_bytes_ -= frame_bytes;
+  std::memmove(pcm_queue_.data(), pcm_queue_.data() + frame_bytes, pcm_queue_bytes_);
+
+  current_frame_remaining_subframes_ = static_cast<u8>(4 << data->is_stereo);
+  loop_frame_output_limit_ = 0;
+  ++pcm_progress_;
+  return true;
+}
+
 void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
   REX_PROFILE_SCOPE("apu");
 
   if (!data->IsAnyInputBufferValid()) {
+    // The passthrough queue outlives the input buffers: a full frame may still
+    // be assembled from packets already consumed.
+    if (pcm_passthrough_ && current_frame_remaining_subframes_ == 0) {
+      if (!EmitPcmFrame(data) && mp3_buffer_bytes_ && DrainMp3Frames()) {
+        EmitPcmFrame(data);
+      }
+    }
     return;
   }
 
   if (current_frame_remaining_subframes_ > 0) {
     return;
+  }
+
+  // A passthrough packet carries more than one frame's worth of samples, so the
+  // queue usually already holds the next frame without touching a new packet.
+  if (pcm_passthrough_) {
+    if (EmitPcmFrame(data)) {
+      return;
+    }
+    if (mp3_buffer_bytes_ && DrainMp3Frames() && EmitPcmFrame(data)) {
+      return;
+    }
   }
 
   if (!data->IsCurrentInputBufferValid()) {
@@ -593,6 +894,25 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
   }
 
   u8* packet = current_input_buffer + static_cast<size_t>(packet_index) * kBytesPerPacket;
+  if (IsPcmPassthroughPacket(packet)) {
+    DecodePcmPassthrough(data, packet, packet_index, current_input_packet_count);
+    return;
+  }
+
+  // A context is reused across streams without always being cleared, so the
+  // first real XMA packet has to end passthrough mode. Left standing, the
+  // leftover MP3 bytes keep decoding into the queue, the queue keeps satisfying
+  // the frame request, and this XMA input is never consumed at all.
+  if (pcm_passthrough_) {
+    REXAPU_DEV("XMAContext {}: passthrough disengaged, back to XMA", GetID());
+    pcm_passthrough_ = false;
+    pcm_queue_bytes_ = 0;
+    mp3_buffer_bytes_ = 0;
+    if (mp3_context_) {
+      avcodec_flush_buffers(mp3_context_);
+    }
+  }
+
   const u32 packet_first_frame_offset = xma::GetPacketFrameOffset(packet);
   u32 relative_offset = data->input_buffer_read_offset % kBitsPerPacket;
 

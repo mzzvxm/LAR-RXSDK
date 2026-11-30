@@ -172,6 +172,35 @@ class XMAContext {
   static_assert(kDecoderStartPadding < kSamplesPerFrame,
                 "start padding must fit inside 1 decoded frame");
 
+  // PCM passthrough. There is no open XMA2 encoder, so a host tool that wants
+  // to inject audio into a guest wave bank writes packets that carry raw PCM
+  // behind a magic instead of an XMA bitstream. Such a packet is 2048 bytes
+  // like any other:
+  //   +0 u32 'LPCM'  +4 u16 sample count  +6 u16 0  +8 int16 big-endian samples
+  // Everything else in the bank (descriptors, chunk table, packet table) stays
+  // exactly as the guest expects, so nothing upstream of this decoder changes.
+  //   +6 u8  codec  +7 u8  channel
+  // Codec 0 is the raw form above. Codec 1 is IMA ADPCM, one self-contained
+  // block per packet. Codec 2 is the source file's own MP3 frames copied
+  // through untouched -- the runtime's ffmpeg already carries that decoder --
+  // with both waves holding the same stereo bitstream and `channel` naming the
+  // side to keep, since a bank wave is mono and an MP3 does not split without
+  // re-encoding.
+  static const u32 kPcmPacketMagic = 0x4C50434Du;  // 'LPCM'
+  static const u32 kPcmPacketHeaderBytes = 8;
+  static const u32 kPcmBytesPerPacket = kBytesPerPacket - kPcmPacketHeaderBytes;
+  static const u32 kPcmSamplesPerPacket = kPcmBytesPerPacket / kBytesPerSample;  // 1020
+  static const u8 kPcmCodecRaw = 0;
+  static const u8 kPcmCodecIma = 1;
+  static const u8 kPcmCodecMp3 = 2;
+  static const u32 kPcmMaxSamplesPerPacket = 32768;
+  static const u32 kMp3PacketHeaderBytes = 12;
+  static const u32 kMp3SamplesPerFrame = 1152;
+  // Queue sized for the worst packet: a 32 kbps MP3 packs ~22500 samples into
+  // one packet's worth of bytes.
+  static const u32 kPcmQueueBytes = 64 * 1024;
+  static const u32 kMp3BufferBytes = 8 * 1024;
+
   explicit XMAContext();
   ~XMAContext();
 
@@ -222,6 +251,17 @@ class XMAContext {
    * @param data The context data.
    */
   void Decode(XMA_CONTEXT_DATA* data);
+  static bool IsPcmPassthroughPacket(const u8* packet);
+  void DecodePcmPassthrough(XMA_CONTEXT_DATA* data, const u8* packet, u32 packet_index,
+                            u32 current_input_packet_count);
+  bool EmitPcmFrame(const XMA_CONTEXT_DATA* data);
+  void PushPcmBytes(const u8* be_samples, u32 bytes);
+  void PushHostSample(i32 sample);
+  void AppendRawPcm(const u8* packet, u32 sample_count);
+  void AppendImaAdpcm(const u8* packet, u32 sample_count);
+  void AppendMp3Payload(const u8* packet);
+  bool DrainMp3Frames();
+  bool PrepareMp3Decoder();
   void Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* data);
   void UpdateLoopStatus(XMA_CONTEXT_DATA* data);
   void ClearLocked(XMA_CONTEXT_DATA* data);
@@ -273,6 +313,23 @@ class XMAContext {
   std::array<u8, size_t{kBytesPerFrameChannel} * 2> decoded_frame_;
   /** Tail of the previous decoded block, awaiting the next block padding head */
   std::array<u8, size_t{kBytesPerFrameChannel} * 2> carry_frame_;
+
+  // PCM passthrough queue. A packet carries more samples than one frame, so the
+  // remainder waits here for the next decode.
+  std::array<u8, kPcmQueueBytes> pcm_queue_;
+  u32 pcm_queue_bytes_ = 0;
+  bool pcm_passthrough_ = false;
+  // Counts packets taken and frames emitted. A passthrough pass can move without
+  // changing the read offset, so Work() needs this to tell it apart from a stall.
+  u32 pcm_progress_ = 0;
+  // MP3 frames straddle packet boundaries, so bytes accumulate here and whole
+  // frames are drained out of the front.
+  std::array<u8, kMp3BufferBytes> mp3_buffer_;
+  u32 mp3_buffer_bytes_ = 0;
+  u8 mp3_channel_ = 0;
+  AVCodecContext* mp3_context_ = nullptr;
+  AVFrame* mp3_frame_ = nullptr;
+  AVPacket* mp3_packet_ = nullptr;
 
   i32 remaining_subframe_blocks_in_output_buffer_ = 0;
   u8 current_frame_remaining_subframes_ = 0;
