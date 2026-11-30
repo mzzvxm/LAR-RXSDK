@@ -43,7 +43,7 @@ The `title.*` settings, named for the [title](../reference/glossary.md#title), a
 | `title.game_root` | `--game_data_root` | Empty | The game files, mounted as `game:`. |
 | `title.game_writable` | None | `false` | Whether `game:` is writable. |
 | `title.update_root` | `--update_data_root` | Empty | The title update files, mounted as `update:`. |
-| `title.metadata_root` | `--metadata_root` | `{app.root}/metadata` | The achievement metadata. Set it to empty to search near `title.game_root` (see [Metadata](#metadata)). |
+| `title.metadata_root` | `--metadata_root` | `{app.root}/metadata` | The achievement metadata directory. Leave it unset or set it to empty to search near `title.game_root` (see [Metadata](#metadata)). |
 | `title.entry` | None | `default.xex` | The executable under `game:` that `TitleRuntime::Load` loads. |
 | `title.imports` | None | Empty | Other files under `game:` that the executable can import from, separated by `\|`. |
 
@@ -51,7 +51,7 @@ The `title.*` settings, named for the [title](../reference/glossary.md#title), a
 
 ### Metadata
 
-The runtime reads the achievement metadata from a file named `achievements.toml`. When `title.metadata_root` is not empty, the runtime looks for the file only in that folder. While the setting is empty, the runtime tries three places in order:
+The runtime reads the achievement metadata from a file named `achievements.toml`. When you set `title.metadata_root` to a nonempty path, the runtime looks for the file only in that folder. When you leave it unset or set it to empty, the runtime tries three places in order:
 
 1. The `metadata` folder in `title.game_root`.
 2. A `metadata` folder next to `title.game_root`.

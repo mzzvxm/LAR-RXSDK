@@ -193,10 +193,8 @@ REX_TEST_CASE("runtime metadata root overrides legacy metadata discovery", "[xam
   WriteText(explicit_metadata, "explicit");
 
   {
-    rex::test::LoadedTitle loaded({}, false, [&] {
-      REQUIRE(rex::kernel::GetTitlePaths().game_root.Set(game_root));
-      REQUIRE(rex::kernel::GetTitlePaths().metadata_root.Set(std::filesystem::path{}));
-    });
+    rex::test::LoadedTitle loaded(
+        {}, false, [&] { REQUIRE(rex::kernel::GetTitlePaths().game_root.Set(game_root)); });
     rex::kernel::TitleRuntime& runtime = loaded.runtime;
     CHECK(StateOf(runtime).FindMetadataPath("achievements.toml") == local_metadata);
 
