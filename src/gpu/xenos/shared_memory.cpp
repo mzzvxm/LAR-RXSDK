@@ -316,8 +316,8 @@ bool SharedMemory::IsRangeValid(const ScopeGuard&, u32 start, u32 length) const 
     if (i == block_last && (page_last & 63) != 63) {
       range_bits &= (static_cast<u64>(1) << ((page_last & 63) + 1)) - 1;
     }
-    const u64 valid =
-        std::atomic_ref<const u64>(system_page_flags_valid_[i]).load(std::memory_order_relaxed);
+    const u64 valid = std::atomic_ref<u64>(const_cast<u64&>(system_page_flags_valid_[i]))
+                          .load(std::memory_order_relaxed);
     if ((valid & range_bits) != range_bits) {
       return false;
     }
