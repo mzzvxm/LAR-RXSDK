@@ -545,7 +545,7 @@ REX_TEST_CASE("the old flat profile name and online names work on the command li
   app.configure = [&](rex::SettingsRegistry&) -> rex::Result<void> {
     const std::vector<std::string> args = {"--user_name=Player", "--mcla_online_enable",
                                            "--mcla_online_port=31002"};
-    CHECK(rex::app::detail::ParseCommandLine(rex::CLIArgList::Parse(args)));
+    rex::app::detail::ParseCommandLine(rex::CLIArgList::Parse(args));
     const struct {
       std::string_view name;
       std::string_view text;

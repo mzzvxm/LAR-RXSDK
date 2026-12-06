@@ -161,10 +161,12 @@ REX_TEST_CASE("API serves the UI system only while the app runs", "[ui]") {
   CHECK(REX_INTERFACE(rex::ui::IUISystem) == nullptr);
   REQUIRE(app.Start());
   CHECK(REX_INTERFACE(rex::ui::IUISystem) == &app.GetUI());
-  CHECK(rex::detail::GetAppInterfaceFactory()->Find(rex::ui::IUISystem::kInterface.name, 3) ==
-        nullptr);
-  CHECK(rex::detail::GetAppInterfaceFactory()->Find(rex::ui::IUISystem::kInterface.name, 4) ==
-        &app.GetUI());
+  auto* factory = rex::detail::GetAppInterfaceFactory();
+  const auto name = rex::ui::IUISystem::kInterface.name;
+  CHECK(factory->Find(name, 3) == nullptr);
+  CHECK(factory->Find(name, 4) == nullptr);
+  CHECK(factory->Find(name, 5) == nullptr);
+  CHECK(factory->Find(name, 6) == &app.GetUI());
   app.Shutdown();
   CHECK(REX_INTERFACE(rex::ui::IUISystem) == nullptr);
 }
