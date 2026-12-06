@@ -345,23 +345,33 @@ REX_TEST_CASE("threads: KeDelayExecutionThread hands the converted interval to t
   });
 }
 
-REX_TEST_CASE("threads: a zero delay at the normal priority yields without sleeping",
+REX_TEST_CASE("threads: a zero delay sleeps only below the normal guest priority",
               "[kernel][threads][delay]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
-    // A sleep never ends early, so one zero delay under 100 us shows that the delays do not sleep.
+    // Use the fastest call so a deschedule does not look like the 100 us requested sleep.
     constexpr int kRuns = 50;
     const u32 zero = c.AllocQuad(0);
+    const u32 thread = rex::kernel::KernelThread::GetCallingThread()->GetGuestObject();
     const auto delay = Caller::Resolve("KeDelayExecutionThread");
-    auto fastest = std::chrono::steady_clock::duration::max();
-    int succeeded = 0;
-    for (int run = 0; run < kRuns; ++run) {
-      const auto start = std::chrono::steady_clock::now();
-      succeeded += delay(c, {1, 0, zero}) == 0 ? 1 : 0;
-      fastest = std::min(fastest, std::chrono::steady_clock::now() - start);
+    for (const rex::i32 priority : {-1, 0, 8, 16, 24, 32}) {
+      CAPTURE(priority);
+      c.Kernel("KeSetBasePriorityThread", {thread, static_cast<u32>(priority)});
+      auto fastest = std::chrono::steady_clock::duration::max();
+      int succeeded = 0;
+      for (int run = 0; run < kRuns; ++run) {
+        const auto start = std::chrono::steady_clock::now();
+        succeeded += delay(c, {1, 0, zero}) == 0 ? 1 : 0;
+        fastest = std::min(fastest, std::chrono::steady_clock::now() - start);
+      }
+      CHECK(succeeded == kRuns);
+      if (priority < 0) {
+        CHECK(fastest >= std::chrono::microseconds(100));
+      } else {
+        CHECK(fastest < std::chrono::microseconds(100));
+      }
     }
-    CHECK(succeeded == kRuns);
-    CHECK(fastest < std::chrono::microseconds(100));
+    c.Kernel("KeSetBasePriorityThread", {thread, 0});
   });
 }
 
