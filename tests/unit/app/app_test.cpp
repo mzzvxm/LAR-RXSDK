@@ -862,7 +862,6 @@ REX_TEST_CASE_METHOD(Fixture, "a refused key in a config file is skipped",
       "[log]\ncategories = [1, 2]\ncolor = \"maybe\"\nlevel = \"debug\"\n";
   std::ofstream(file, std::ios::binary) << bad;
   const std::string file_arg = "--config_file=" + file.string();
-  const std::filesystem::path backup = file.string() + ".unreadable.bak";
 
   rex::log::LogCaptureSink sink;
   auto sink_guard = REX_LOGGER().AddSink(sink);
@@ -873,7 +872,6 @@ REX_TEST_CASE_METHOD(Fixture, "a refused key in a config file is skipped",
   tolerant.Shutdown();
   sink_guard.Reset();
 
-  CHECK_FALSE(std::filesystem::exists(backup));
   CHECK(ReadAll(file) == bad);
   std::vector<rex::log::CapturedMessage> entries;
   sink.CopySince(0, entries);
@@ -911,16 +909,18 @@ REX_TEST_CASE_METHOD(Fixture, "the layers above a config file that cannot be rea
   with_flag.Shutdown();
 }
 
-REX_TEST_CASE_METHOD(Fixture, "a config file that reads leaves no backup", "[app][app][config]") {
+REX_TEST_CASE_METHOD(Fixture, "reading a valid config file leaves its bytes intact",
+                     "[app][app][config]") {
   rex::test::TempFolder folder("rex_app_good_config_");
   const auto file = folder.path / "good.toml";
-  std::ofstream(file, std::ios::binary) << "[clock]\nno_scaling = true\n";
+  const std::string contents = "[clock]\nno_scaling = true\n";
+  std::ofstream(file, std::ios::binary) << contents;
 
   ActionApp app;
   REQUIRE(app.Init(Args({"--config_file=" + file.string()})));
   CHECK(app.config_value_at_init == "true");
   app.Shutdown();
-  CHECK_FALSE(std::filesystem::exists(file.string() + ".unreadable.bak"));
+  CHECK(ReadAll(file) == contents);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "a setting an owner registers during OnInit is not unknown",
