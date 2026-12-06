@@ -29,8 +29,8 @@ enum class TitleExitReason : u8 {
  * Returns the lowercase name of a title exit reason, for logs.
  *
  * @param reason The reason.
- * @return normal_exit, hard_exit, title_data_error or bug_check, or unknown for a value outside
- * the enum.
+ * @return normal_exit, hard_exit, title_data_error, bug_check or relaunch, or unknown for a value
+ * outside the enum.
  */
 [[nodiscard]] constexpr std::string_view GetTitleExitReasonName(TitleExitReason reason) {
   switch (reason) {
@@ -42,6 +42,8 @@ enum class TitleExitReason : u8 {
       return "title_data_error";
     case TitleExitReason::kBugCheck:
       return "bug_check";
+    case TitleExitReason::kRelaunch:
+      return "relaunch";
   }
   return "unknown";
 }

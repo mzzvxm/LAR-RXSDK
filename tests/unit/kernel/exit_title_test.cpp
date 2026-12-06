@@ -86,5 +86,6 @@ REX_TEST_CASE("GetTitleExitReasonName names every reason and unknown outside the
   CHECK(GetTitleExitReasonName(TitleExitReason::kHardExit) == "hard_exit");
   CHECK(GetTitleExitReasonName(TitleExitReason::kTitleDataError) == "title_data_error");
   CHECK(GetTitleExitReasonName(TitleExitReason::kBugCheck) == "bug_check");
+  CHECK(GetTitleExitReasonName(TitleExitReason::kRelaunch) == "relaunch");
   CHECK(GetTitleExitReasonName(static_cast<TitleExitReason>(200)) == "unknown");
 }
