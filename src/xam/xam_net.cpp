@@ -1263,12 +1263,12 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
   const bool bound_requested_port = !kernel::XFAILED(status);
   // Offline binds already use the platform port policy and must match the advertised endpoint.
   // Online, retry a refused privileged host bind without changing the relay's port registration.
-  const u32 port = native_name.sin_port;
-  if (online && !bound_requested_port && port > 0 && port < 1024 && IsValidNameLength(namelen) &&
-      CallError(*socket) == kWSAEACCES) {
-    native_name.sin_port = static_cast<u16>(port + 10000);
-    REXXAM_WARN("NetDll_bind: the host refused privileged port {}, remapping to port {}", port,
-                port + 10000);
+  const u32 requested_host_port = native_name.sin_port;
+  if (online && !bound_requested_port && requested_host_port > 0 && requested_host_port < 1024 &&
+      IsValidNameLength(namelen) && CallError(*socket) == kWSAEACCES) {
+    native_name.sin_port = static_cast<u16>(requested_host_port + 10000);
+    REXXAM_WARN("NetDll_bind: the host refused privileged port {}, remapping to port {}",
+                requested_host_port, requested_host_port + 10000);
     status = socket->Bind(&native_name, namelen);
   }
   if (kernel::XFAILED(status) && !online) {
