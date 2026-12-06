@@ -75,13 +75,11 @@ class TestApp : public rex::test::ObjectApp<rex::app::App> {
   bool fail_configure = false;
   bool fail_init = false;
   bool poll = false;
-  bool tolerate_broken_config = false;
   rex::i32 code = 0;
   rex::test::TempFolder folder{"rex_app_test_"};
   std::vector<rex::IModule*> extra_providers;
 
  protected:
-  bool ToleratesBrokenConfig() const override { return tolerate_broken_config; }
 
   void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
     ObjectApp::OnRegisterModules(providers);
@@ -358,18 +356,26 @@ REX_TEST_CASE_METHOD(Fixture, "a structural flag overrides OnConfigure", "[app][
   app.Shutdown();
 }
 
-REX_TEST_CASE_METHOD(Fixture, "An unknown option fails Init and names it", "[app][app]") {
+REX_TEST_CASE_METHOD(Fixture, "An unknown option warns and Init succeeds", "[app][app]") {
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
   TestApp app;
-  auto result = app.Init(Args({"--nope=1"}));
-  REQUIRE_FALSE(result);
-  REQUIRE(result.error().message.find("--nope=1") != std::string::npos);
-  REQUIRE(app.Shutdown() == 1);
+  REQUIRE(app.Init(Args({"--nope=1"})));
+  CHECK(app.Shutdown() == 0);
+  sink_guard.Reset();
+  std::vector<rex::log::CapturedMessage> entries;
+  sink.CopySince(0, entries);
+  CHECK(std::ranges::any_of(entries, [](const rex::log::CapturedMessage& entry) {
+    return entry.level == rex::log::Level::kWarn &&
+           entry.text.contains("unknown option '--nope=1'");
+  }));
 }
 
 REX_TEST_CASE_METHOD(Fixture, "Shutdown after a failed module start leaves the systems alone",
                      "[app][app]") {
   TestApp app;
-  REQUIRE_FALSE(app.Init(Args({"--nope=1"})));
+  app.fail_configure = true;
+  REQUIRE_FALSE(app.Init(Args()));
   g_events.clear();
   REQUIRE(app.Shutdown() == 1);
   REQUIRE(std::ranges::find(g_events, "app:init") == g_events.end());
@@ -450,6 +456,29 @@ REX_TEST_CASE_METHOD(Fixture,
   REQUIRE_FALSE(app.Init(Args()));
   REQUIRE(app.Shutdown() == 1);
   REQUIRE(g_events == std::vector<std::string>{"app:configure"});
+}
+
+REX_TEST_CASE_METHOD(Fixture, "single_instance from the config file holds the lock", "[app][app]") {
+  auto held = rex::platform::InstanceLock::Acquire("rex-app-test-file");
+  REQUIRE(held);
+  TestApp app;
+  {
+    std::ofstream out(app.folder.path / "app_test.toml");
+    out << "[app]\nsingle_instance = \"rex-app-test-file\"\n";
+  }
+  REQUIRE_FALSE(app.Init(Args()));
+  REQUIRE(app.Shutdown() == 1);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "single_instance from the environment holds the lock", "[app][app]") {
+  REQUIRE(rex::platform::SetEnvironmentValue("REX_APP_SINGLE_INSTANCE", "rex-app-test-env"));
+  const rex::ScopeGuard clear(
+      [] { (void)rex::platform::UnsetEnvironmentValue("REX_APP_SINGLE_INSTANCE"); });
+  auto held = rex::platform::InstanceLock::Acquire("rex-app-test-env");
+  REQUIRE(held);
+  TestApp app;
+  REQUIRE_FALSE(app.Init(Args()));
+  REQUIRE(app.Shutdown() == 1);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "Shutdown is idempotent after any failure", "[app][app]") {
@@ -754,13 +783,20 @@ REX_TEST_CASE_METHOD(Fixture, "two apps in one process", "[app][app]") {
   CHECK(second.GetPhase() == rex::app::AppPhase::kShutdown);
 }
 
-REX_TEST_CASE_METHOD(Fixture, "an unknown setting on the command line fails Init and names it",
+REX_TEST_CASE_METHOD(Fixture, "an unknown setting on the command line is only a warning",
                      "[app][app]") {
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
   TestApp app;
-  auto result = app.Init(Args({"--nope.thing=1"}));
-  REQUIRE_FALSE(result);
-  CHECK(result.error().message == "unknown setting 'nope.thing' from CommandLine");
-  CHECK(app.Shutdown() == 1);
+  REQUIRE(app.Init(Args({"--nope.thing=1"})));
+  CHECK(app.Shutdown() == 0);
+  sink_guard.Reset();
+  std::vector<rex::log::CapturedMessage> entries;
+  sink.CopySince(0, entries);
+  CHECK(std::ranges::any_of(entries, [](const rex::log::CapturedMessage& entry) {
+    return entry.level == rex::log::Level::kWarn &&
+           entry.text.contains("unknown setting 'nope.thing' from CommandLine");
+  }));
 }
 
 REX_TEST_CASE_METHOD(Fixture, "an unknown setting from the config file is only a warning",
@@ -790,26 +826,7 @@ std::string ReadAll(const std::filesystem::path& file) {
 
 }  // namespace
 
-// Upstream's rule: a config file that fails to load fails Init and names the file. An app does not
-// get the fallback below unless it asks for it.
-REX_TEST_CASE_METHOD(Fixture, "a config file that cannot be read fails Init by default",
-                     "[app][app][config]") {
-  rex::test::TempFolder folder("rex_app_broken_default_");
-  const auto file = folder.path / "broken.toml";
-  std::ofstream(file, std::ios::binary) << "[clock\nno_scaling = true\n";
-
-  ActionApp app;
-  auto started = app.Init(Args({"--config_file=" + file.string()}));
-  REQUIRE_FALSE(started);
-  CHECK(started.error().message.find("broken.toml") != std::string::npos);
-  CHECK_FALSE(std::filesystem::exists(file.string() + ".unreadable.bak"));
-  CHECK(app.Shutdown() == 1);
-}
-
-// A broken config file (a typo from hand editing, a half written save) must not keep the player out
-// of the game: an app for players asks for the fallback, and the start goes on with the defaults
-// and the file is kept as <file>.unreadable.bak.
-REX_TEST_CASE_METHOD(Fixture, "a config file that cannot be read still lets a tolerant app start",
+REX_TEST_CASE_METHOD(Fixture, "a malformed config lets the app start and survives a save",
                      "[app][app][config]") {
   rex::test::TempFolder folder("rex_app_broken_");
   const auto file = folder.path / "broken.toml";
@@ -820,32 +837,22 @@ REX_TEST_CASE_METHOD(Fixture, "a config file that cannot be read still lets a to
   auto sink_guard = REX_LOGGER().AddSink(sink);
 
   ActionApp app;
-  app.tolerate_broken_config = true;
   REQUIRE(app.Init(Args({"--config_file=" + file.string()})));
   CHECK(app.config_value_at_init == "false");
+  CHECK_FALSE(REX_SETTINGS().Save(file));
   app.Shutdown();
   sink_guard.Reset();
-
-  const std::filesystem::path backup = file.string() + ".unreadable.bak";
-  REQUIRE(std::filesystem::exists(backup));
-  CHECK(ReadAll(backup) == broken);
   CHECK(ReadAll(file) == broken);  // the file itself stays where it is
 
   std::vector<rex::log::CapturedMessage> entries;
   sink.CopySince(0, entries);
   CHECK(std::ranges::any_of(entries, [](const rex::log::CapturedMessage& entry) {
-    return entry.level == rex::log::Level::kWarn && entry.text.contains("config file not used");
-  }));
-  CHECK(std::ranges::any_of(entries, [](const rex::log::CapturedMessage& entry) {
-    return entry.level == rex::log::Level::kWarn && entry.text.contains(".unreadable.bak");
+    return entry.level == rex::log::Level::kWarn && entry.text.contains("broken.toml") &&
+           entry.text.contains("the config file is ignored");
   }));
 }
 
-// A file that parses but holds a key the settings refuse (an array, a value that does not fit):
-// a tolerant app skips that key, names it in a warning and keeps every other key, and makes no
-// backup, because the file is not unreadable. An app that is not tolerant fails Init, which is
-// upstream's rule.
-REX_TEST_CASE_METHOD(Fixture, "a refused key in a config file is skipped for a tolerant app",
+REX_TEST_CASE_METHOD(Fixture, "a refused key in a config file is skipped",
                      "[app][app][config]") {
   rex::test::TempFolder folder("rex_app_bad_value_");
   const auto file = folder.path / "bad.toml";
@@ -857,19 +864,9 @@ REX_TEST_CASE_METHOD(Fixture, "a refused key in a config file is skipped for a t
   const std::string file_arg = "--config_file=" + file.string();
   const std::filesystem::path backup = file.string() + ".unreadable.bak";
 
-  {
-    ActionApp strict;
-    auto started = strict.Init(Args({file_arg}));
-    REQUIRE_FALSE(started);
-    CHECK(started.error().message.find("log.categories") != std::string::npos);
-    CHECK(strict.Shutdown() == 1);
-  }
-  CHECK_FALSE(std::filesystem::exists(backup));
-
   rex::log::LogCaptureSink sink;
   auto sink_guard = REX_LOGGER().AddSink(sink);
   ActionApp tolerant;
-  tolerant.tolerate_broken_config = true;
   REQUIRE(tolerant.Init(Args({file_arg})));
   CHECK(tolerant.config_value_at_init == "true");
   CHECK(REX_LOGGER().level.Get() == "debug");
@@ -888,9 +885,6 @@ REX_TEST_CASE_METHOD(Fixture, "a refused key in a config file is skipped for a t
   };
   CHECK(warned_about("log.categories"));
   CHECK(warned_about("log.color"));
-  CHECK_FALSE(std::ranges::any_of(entries, [](const rex::log::CapturedMessage& entry) {
-    return entry.text.contains("config file not used");
-  }));
 }
 
 REX_TEST_CASE_METHOD(Fixture, "the layers above a config file that cannot be read still apply",
@@ -904,7 +898,6 @@ REX_TEST_CASE_METHOD(Fixture, "the layers above a config file that cannot be rea
   // exists (two live owners of one name make OnConfigure fail).
   {
     LayerApp plain;
-    plain.tolerate_broken_config = true;
     REQUIRE(plain.Init(Args({file_arg})));
     CHECK(plain.depth_at_init == 0);
     CHECK(plain.layer_at_init == rex::SettingLayer::kDefault);
@@ -912,7 +905,6 @@ REX_TEST_CASE_METHOD(Fixture, "the layers above a config file that cannot be rea
   }
 
   LayerApp with_flag;
-  with_flag.tolerate_broken_config = true;
   REQUIRE(with_flag.Init(Args({file_arg, "--feedlayers.depth=4"})));
   CHECK(with_flag.depth_at_init == 4);
   CHECK(with_flag.layer_at_init == rex::SettingLayer::kCommandLine);

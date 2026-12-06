@@ -64,6 +64,7 @@ namespace rex {
 namespace xam {
 
 constexpr u32 kWSAEINTR = 0x2714;
+constexpr u32 kWSAEACCES = 0x271D;
 constexpr u32 kWSAEFAULT = 0x271E;
 constexpr u32 kWSAEINVAL = 0x2726;
 constexpr u32 kWSAENOTSOCK = 0x2736;
@@ -1259,6 +1260,17 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
   }
 
   kernel::X_STATUS status = socket->Bind(&native_name, namelen);
+  const bool bound_requested_port = !kernel::XFAILED(status);
+  // Offline binds already use the platform port policy and must match the advertised endpoint.
+  // Online, retry a refused privileged host bind without changing the relay's port registration.
+  const u32 port = native_name.sin_port;
+  if (online && !bound_requested_port && port > 0 && port < 1024 && IsValidNameLength(namelen) &&
+      CallError(*socket) == kWSAEACCES) {
+    native_name.sin_port = static_cast<u16>(port + 10000);
+    REXXAM_WARN("NetDll_bind: the host refused privileged port {}, remapping to port {}", port,
+                port + 10000);
+    status = socket->Bind(&native_name, namelen);
+  }
   if (kernel::XFAILED(status) && !online) {
     CurrentThread().SetLastError(IsValidNameLength(namelen) ? CallError(*socket) : kWSAEFAULT);
     return -1;
@@ -1266,7 +1278,7 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
 
   if (online) {
     // A failed online bind is not an error for the title: the relay carries its traffic.
-    const u16 port = kernel::XFAILED(status) ? u16{0} : socket->GetBoundPort();
+    const u16 port = bound_requested_port ? socket->GetBoundPort() : u16{0};
     auto& client = OnlineClient::Get();
     PushGamertag(client);
     socket->online_registered = true;
@@ -1370,9 +1382,9 @@ u32 NetDll_listen_entry([[maybe_unused]] u32 caller, u32 socket_handle, i32 back
 
 u32 NetDll_accept_entry([[maybe_unused]] u32 caller, u32 socket_handle,
                         GuestPtrT<XSOCKADDR> addr_ptr, MappedU32 addrlen_ptr) {
-  if (!addr_ptr) {
-    // WSAEFAULT
-    CurrentThread().SetLastError(0x271E);
+  // The address is optional, and one asked for needs room for a whole sockaddr.
+  if (addr_ptr && (!addrlen_ptr || *addrlen_ptr < sizeof(XSOCKADDR))) {
+    CurrentThread().SetLastError(kWSAEFAULT);
     return -1;
   }
 
@@ -1381,21 +1393,21 @@ u32 NetDll_accept_entry([[maybe_unused]] u32 caller, u32 socket_handle,
     return -1;
   }
 
-  N_XSOCKADDR native_addr(addr_ptr);
-  int native_len = static_cast<int>(std::min<u32>(*addrlen_ptr, sizeof(N_XSOCKADDR)));
+  N_XSOCKADDR native_addr{};
+  int native_len = sizeof(N_XSOCKADDR);
   kernel::X_HANDLE new_socket = socket->Accept(&native_addr, &native_len);
-  if (new_socket != kernel::kXInvalidHandleValue) {
+  if (new_socket == kernel::kXInvalidHandleValue) {
+    SetCallError(*socket);
+    return -1;
+  }
+  if (addr_ptr) {
     addr_ptr->address_family = native_addr.address_family;
     std::memcpy(addr_ptr->sa_data, native_addr.sa_data,
                 static_cast<size_t>(
                     std::clamp(native_len - 2, 0, static_cast<int>(sizeof(native_addr.sa_data)))));
     *addrlen_ptr = native_len;
-
-    return SocketHandleToGuest(new_socket);
-  } else {
-    SetCallError(*socket);
-    return -1;
   }
+  return SocketHandleToGuest(new_socket);
 }
 
 struct x_fd_set {

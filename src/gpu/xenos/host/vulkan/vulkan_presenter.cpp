@@ -54,9 +54,6 @@ VulkanPresenter::PaintContext::Submission::~Submission() {
     dfn.vkDestroyCommandPool(device, draw_command_pool_, nullptr);
   }
 
-  if (present_semaphore_ != VK_NULL_HANDLE) {
-    dfn.vkDestroySemaphore(device, present_semaphore_, nullptr);
-  }
   if (acquire_semaphore_ != VK_NULL_HANDLE) {
     dfn.vkDestroySemaphore(device, acquire_semaphore_, nullptr);
   }
@@ -74,12 +71,6 @@ bool VulkanPresenter::PaintContext::Submission::Initialize() {
       VK_SUCCESS) {
     REXUI_FAIL(false,
                "VulkanPresenter: Failed to create a swapchain image acquisition "
-               "semaphore");
-  }
-  if (dfn.vkCreateSemaphore(device, &semaphore_create_info, nullptr, &present_semaphore_) !=
-      VK_SUCCESS) {
-    REXUI_FAIL(false,
-               "VulkanPresenter: Failed to create a swapchain image presentation "
                "semaphore");
   }
 
@@ -145,10 +136,6 @@ VulkanPresenter::~VulkanPresenter() {
   }
   objects::DestroyAndNullHandle(dfn.vkDestroyDescriptorSetLayout, device,
                                 guest_output_paint_image_descriptor_set_layout_);
-  // After the swapchain and its presents (above).
-  for (VkSemaphore& semaphore : paint_context_.swapchain_present_semaphores) {
-    objects::DestroyAndNullHandle(dfn.vkDestroySemaphore, device, semaphore);
-  }
 }
 
 gpu::Surface::TypeFlags VulkanPresenter::GetSurfaceTypesSupportedByInstance(
@@ -469,19 +456,20 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
     return SurfacePaintConnectResult::kFailure;
   }
 
-  // A present semaphore for each swapchain image (the old swapchain's last presents were awaited
-  // before it was destroyed).
-  while (paint_context_.swapchain_present_semaphores.size() <
-         paint_context_.swapchain_images.size()) {
-    VkSemaphoreCreateInfo semaphore_create_info = {};
-    semaphore_create_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-    VkSemaphore semaphore;
-    if (dfn.vkCreateSemaphore(device, &semaphore_create_info, nullptr, &semaphore) != VK_SUCCESS) {
-      REXUI_ERROR("VulkanPresenter: Failed to create a present semaphore");
+  VkSemaphoreCreateInfo present_semaphore_create_info;
+  present_semaphore_create_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+  present_semaphore_create_info.pNext = nullptr;
+  present_semaphore_create_info.flags = 0;
+  paint_context_.swapchain_present_semaphores.reserve(paint_context_.swapchain_images.size());
+  for (size_t i = 0; i < paint_context_.swapchain_images.size(); ++i) {
+    VkSemaphore present_semaphore;
+    if (dfn.vkCreateSemaphore(device, &present_semaphore_create_info, nullptr,
+                              &present_semaphore) != VK_SUCCESS) {
+      REXUI_ERROR("VulkanPresenter: Failed to create a swapchain image presentation semaphore");
       paint_context_.DestroySwapchainAndVulkanSurface();
       return SurfacePaintConnectResult::kFailure;
     }
-    paint_context_.swapchain_present_semaphores.push_back(semaphore);
+    paint_context_.swapchain_present_semaphores.push_back(present_semaphore);
   }
 
   REX_ASSERT(paint_context_.swapchain_framebuffers.empty());
@@ -859,27 +847,20 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
 }
 
 VkSwapchainKHR VulkanPresenter::PaintContext::PrepareForSwapchainRetirement() {
+  if (swapchain != VK_NULL_HANDLE) {
+    submission_tracker.AwaitAllSubmissionsCompletion();
+  }
   const VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
   if (swapchain != VK_NULL_HANDLE) {
-    submission_tracker.AwaitAllSubmissionsCompletion();
-    // The fences of the paint submissions are signaled before their presents happen, and a
-    // present has no fence: the last image may still wait for its present semaphore in the
-    // queue. Only an idle queue shows that the swapchain and the present semaphores are no longer
-    // in use (VUID-vkDestroySwapchainKHR-swapchain-01282, VUID-vkDestroySemaphore-semaphore-05149).
-    const u32 queue_family_graphics_compute = vulkan_device->GetQueueFamilyGraphicsCompute();
-    {
-      const VulkanDevice::Queue::Acquisition queue_acquisition =
-          vulkan_device->AcquireQueue(queue_family_graphics_compute, 0);
-      dfn.vkQueueWaitIdle(queue_acquisition.GetQueue());
-    }
-    if (present_queue_family != UINT32_MAX &&
-        present_queue_family != queue_family_graphics_compute) {
-      const VulkanDevice::Queue::Acquisition queue_acquisition =
-          vulkan_device->AcquireQueue(present_queue_family, 0);
-      dfn.vkQueueWaitIdle(queue_acquisition.GetQueue());
-    }
+    const VulkanDevice::Queue::Acquisition queue_acquisition =
+        vulkan_device->AcquireQueue(present_queue_family, 0);
+    dfn.vkQueueWaitIdle(queue_acquisition.GetQueue());
   }
+  for (VkSemaphore present_semaphore : swapchain_present_semaphores) {
+    dfn.vkDestroySemaphore(device, present_semaphore, nullptr);
+  }
+  swapchain_present_semaphores.clear();
   for (const SwapchainFramebuffer& framebuffer : swapchain_framebuffers) {
     dfn.vkDestroyFramebuffer(device, framebuffer.framebuffer, nullptr);
     dfn.vkDestroyImageView(device, framebuffer.image_view, nullptr);
@@ -1348,9 +1329,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
   }
   command_buffers[command_buffer_count++] = draw_command_buffer;
   VkSemaphore present_semaphore =
-      swapchain_image_index < paint_context_.swapchain_present_semaphores.size()
-          ? paint_context_.swapchain_present_semaphores[swapchain_image_index]
-          : paint_submission.GetPresentSemaphore();
+      paint_context_.swapchain_present_semaphores[swapchain_image_index];
   VkSubmitInfo submit_info;
   submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
   submit_info.pNext = nullptr;

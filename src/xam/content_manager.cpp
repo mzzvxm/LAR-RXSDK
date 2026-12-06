@@ -86,7 +86,12 @@ ContentPackage::~ContentPackage() {
 }
 
 void ContentPackage::LoadPackageLicenseMask(const std::filesystem::path& header_path) {
-  if (!std::filesystem::exists(header_path)) {
+  std::error_code exists_ec;
+  if (!std::filesystem::exists(header_path, exists_ec)) {
+    if (exists_ec) {
+      REXSYS_WARN("content header '{}' is not checked, {}", rex::string::PathToUTF8(header_path),
+                  exists_ec.message());
+    }
     return;
   }
 
@@ -379,9 +384,14 @@ std::vector<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
     title_id = this->GetTitleID();
   }
 
+  WaitForInstalls();
   auto package_root = ResolvePackageRoot(xuid, content_type, title_id);
   std::error_code ec;
-  for (const auto& child : std::filesystem::directory_iterator(package_root, ec)) {
+  std::error_code list_ec;
+  const std::filesystem::directory_iterator end;
+  for (std::filesystem::directory_iterator it(package_root, list_ec); !list_ec && it != end;
+       it.increment(list_ec)) {
+    const std::filesystem::directory_entry& child = *it;
     if (!child.is_directory(ec)) {
       continue;
     }
@@ -404,6 +414,11 @@ std::vector<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
       result.emplace_back(content_data);
     }
   }
+  if (list_ec && list_ec != std::errc::no_such_file_or_directory &&
+      list_ec != std::errc::not_a_directory) {
+    REXSYS_WARN("content listing of '{}' stopped, {}", rex::string::PathToUTF8(package_root),
+                list_ec.message());
+  }
 
   return result;
 }
@@ -411,11 +426,20 @@ std::vector<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
 std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
     const std::string_view root_name, u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) {
   auto package_path = ResolvePackagePath(xuid, data);
-  if (!std::filesystem::exists(package_path)) {
+  std::error_code ec;
+  if (!std::filesystem::exists(package_path, ec)) {
+    if (ec) {
+      REXSYS_WARN("content package '{}' is not checked, {}", rex::string::PathToUTF8(package_path),
+                  ec.message());
+    }
     return nullptr;
   }
   if (const std::optional<std::filesystem::path> source = FindInPlaceSource(xuid, data)) {
-    if (!std::filesystem::exists(*source)) {
+    if (!std::filesystem::exists(*source, ec)) {
+      if (ec) {
+        REXSYS_WARN("content source '{}' is not checked, {}", rex::string::PathToUTF8(*source),
+                    ec.message());
+      }
       return nullptr;
     }
     package_path = *source;
@@ -426,13 +450,21 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
 }
 
 bool ContentManager::HasContent(u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) {
+  WaitForInstall(ResolvePackagePath(xuid, data));
   const u32 title_id =
       data.title_id == kernel::kRunningTitleID ? GetTitleID() : static_cast<u32>(data.title_id);
   if (!IsContentEnabled(title_id, data.content_type, data.GetFileName())) {
     return false;
   }
   auto path = ResolvePackagePath(xuid, data);
-  return std::filesystem::exists(path);
+  std::error_code ec;
+  const bool found = std::filesystem::exists(path, ec);
+  if (ec) {
+    REXSYS_WARN("content package '{}' is not checked, {}", rex::string::PathToUTF8(path),
+                ec.message());
+    return false;
+  }
+  return found;
 }
 
 Result<void> ContentManager::WriteContentHeaderFile(u64 xuid, kernel::XCONTENT_AGGREGATE_DATA data,
@@ -446,10 +478,12 @@ Result<void> ContentManager::WriteContentHeaderFile(u64 xuid, kernel::XCONTENT_A
   auto header_path = ResolveHeaderPathFor(xuid, data);
   auto parent_path = header_path.parent_path();
 
-  if (!std::filesystem::exists(parent_path)) {
-    if (!std::filesystem::create_directories(parent_path)) {
-      return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
-    }
+  std::error_code ec;
+  if (!std::filesystem::exists(parent_path, ec) && !ec) {
+    std::filesystem::create_directories(parent_path, ec);
+  }
+  if (ec) {
+    return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
   }
 
   std::vector<u8> header(sizeof(kernel::XCONTENT_AGGREGATE_DATA) +
@@ -468,10 +502,12 @@ Result<void> ContentManager::WriteContentHeaderFile(u64 xuid, kernel::XCONTENT_A
 Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ReadContentHeaderFile(
     const std::string_view file_name, u64 xuid, u32 title_id,
     rex::kernel::XContentType content_type) const {
+  WaitForInstalls();
   auto header_file_path = ResolvePackageHeaderPath(file_name, xuid, title_id, content_type);
   constexpr u32 kHeaderSize = sizeof(kernel::XCONTENT_AGGREGATE_DATA);
 
-  if (!std::filesystem::exists(header_file_path)) {
+  std::error_code ec;
+  if (!std::filesystem::exists(header_file_path, ec)) {
     return Err<kernel::XCONTENT_AGGREGATE_DATA>(
         kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
   }
@@ -503,6 +539,7 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ReadContentHeaderFile(
 
 Result<void> ContentManager::CreateContent(const std::string_view root_name, u64 xuid,
                                            const kernel::XCONTENT_AGGREGATE_DATA& data) {
+  WaitForInstall(ResolvePackagePath(xuid, data));
   {
     std::lock_guard lock(mutex_);
     if (open_packages_.count(string::StringKeyIgnoreCase(root_name))) {
@@ -511,10 +548,15 @@ Result<void> ContentManager::CreateContent(const std::string_view root_name, u64
   }
 
   auto package_path = ResolvePackagePath(xuid, data);
-  if (std::filesystem::exists(package_path)) {
+  std::error_code ec;
+  const bool exists = std::filesystem::exists(package_path, ec);
+  if (ec) {
+    return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
+  }
+  if (exists) {
     return Err(kernel::XResultError(kernel::X_ERROR_ALREADY_EXISTS));
   }
-  if (!std::filesystem::create_directories(package_path)) {
+  if (!std::filesystem::create_directories(package_path, ec) || ec) {
     return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
   }
   auto package = ResolvePackage(root_name, xuid, data);
@@ -532,6 +574,7 @@ Result<void> ContentManager::CreateContent(const std::string_view root_name, u64
 
 Result<u32> ContentManager::OpenContent(const std::string_view root_name, u64 xuid,
                                         const kernel::XCONTENT_AGGREGATE_DATA& data) {
+  WaitForInstall(ResolvePackagePath(xuid, data));
   {
     std::lock_guard lock(mutex_);
     if (open_packages_.count(string::StringKeyIgnoreCase(root_name))) {
@@ -542,7 +585,8 @@ Result<u32> ContentManager::OpenContent(const std::string_view root_name, u64 xu
   const u32 title_id =
       data.title_id == kernel::kRunningTitleID ? GetTitleID() : static_cast<u32>(data.title_id);
   auto package_path = ResolvePackagePath(xuid, data);
-  if (!std::filesystem::exists(package_path) ||
+  std::error_code ec;
+  if (!std::filesystem::exists(package_path, ec) ||
       !IsContentEnabled(title_id, data.content_type, data.GetFileName())) {
     return Err<u32>(kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
   }
@@ -588,8 +632,10 @@ Result<std::vector<u8>> ContentManager::GetContentThumbnail(
     u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) {
   auto package_path = ResolvePackagePath(xuid, data);
   auto thumb_path = package_path / detail::kThumbnailFileName;
-  std::lock_guard lock(mutex_);
-  if (std::filesystem::exists(thumb_path)) {
+  std::unique_lock lock(mutex_);
+  install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
+  std::error_code ec;
+  if (std::filesystem::exists(thumb_path, ec)) {
     return platform::ReadHostFile(thumb_path);
   } else {
     return Err<std::vector<u8>>(kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
@@ -600,9 +646,14 @@ Result<void> ContentManager::SetContentThumbnail(u64 xuid,
                                                  const kernel::XCONTENT_AGGREGATE_DATA& data,
                                                  std::vector<u8> buffer) {
   auto package_path = ResolvePackagePath(xuid, data);
-  std::lock_guard lock(mutex_);
-  std::filesystem::create_directories(package_path);
-  if (std::filesystem::exists(package_path)) {
+  std::unique_lock lock(mutex_);
+  install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
+  std::error_code ec;
+  std::filesystem::create_directories(package_path, ec);
+  if (ec) {
+    return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
+  }
+  if (std::filesystem::exists(package_path, ec)) {
     auto thumb_path = package_path / detail::kThumbnailFileName;
     if (!platform::WriteHostFile(thumb_path, buffer)) {
       return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
@@ -623,8 +674,11 @@ Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGR
   const u32 title_id =
       data.title_id == kernel::kRunningTitleID ? GetTitleID() : static_cast<u32>(data.title_id);
 
+  std::vector<std::string> warnings;
   {
-    std::lock_guard lock(mutex_);
+    const rex::ScopeGuard log_warnings([&warnings] { detail::LogWarnings(warnings); });
+    std::unique_lock lock(mutex_);
+    install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
 
     if (IsContentOpen(data)) {
       return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
@@ -641,13 +695,13 @@ Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGR
     bool header_removed = std::filesystem::remove(header_path, ec2);
     std::filesystem::remove(manifest_path, ec2);
 
-    std::vector<EnableEntry>& entries = LoadEnableEntriesLocked();
+    std::vector<EnableEntry>& entries = LoadEnableEntriesLocked(warnings);
     const std::string file_name = data.GetFileName();
     if (std::erase_if(entries, [&](const EnableEntry& entry) {
           return entry.title_id == title_id && entry.content_type == data.content_type &&
                  entry.file_name == file_name;
         }) != 0) {
-      SaveEnableEntriesLocked();
+      SaveEnableEntriesLocked(warnings);
     }
 
     if (dir_removed == 0 && !header_removed) {
@@ -810,6 +864,20 @@ std::unique_ptr<ContentPackage> ContentManager::DetachPackage(const std::string_
   std::unique_ptr<ContentPackage> package = std::move(it->second);
   open_packages_.erase(it);
   return package;
+}
+
+void ContentManager::WaitForInstall(const std::filesystem::path& install_path) const {
+  std::unique_lock lock(mutex_);
+  install_done_.wait(lock, [&] { return !IsInstalling(install_path); });
+}
+
+void ContentManager::WaitForInstalls() const {
+  std::unique_lock lock(mutex_);
+  install_done_.wait(lock, [&] { return installing_.empty(); });
+}
+
+bool ContentManager::IsInstalling(const std::filesystem::path& install_path) const {
+  return std::ranges::find(installing_, install_path) != installing_.end();
 }
 
 bool ContentManager::IsContentOpen(const kernel::XCONTENT_AGGREGATE_DATA& data) const {

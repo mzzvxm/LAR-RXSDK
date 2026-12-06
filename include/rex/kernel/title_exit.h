@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include <string_view>
+
 #include <rex/types.h>
 
 namespace rex::kernel {
@@ -22,6 +24,27 @@ enum class TitleExitReason : u8 {
   kBugCheck,       /**< The title called KeBugCheck or KeBugCheckEx. */
   kRelaunch,       /**< The title started itself again through XamLoaderLaunchTitle. */
 };
+
+/**
+ * Returns the lowercase name of a title exit reason, for logs.
+ *
+ * @param reason The reason.
+ * @return normal_exit, hard_exit, title_data_error or bug_check, or unknown for a value outside
+ * the enum.
+ */
+[[nodiscard]] constexpr std::string_view GetTitleExitReasonName(TitleExitReason reason) {
+  switch (reason) {
+    case TitleExitReason::kNormalExit:
+      return "normal_exit";
+    case TitleExitReason::kHardExit:
+      return "hard_exit";
+    case TitleExitReason::kTitleDataError:
+      return "title_data_error";
+    case TitleExitReason::kBugCheck:
+      return "bug_check";
+  }
+  return "unknown";
+}
 
 /** What XAM calls to end the title. */
 class ITitleExit {

@@ -231,6 +231,11 @@ std::span<const std::string> App::GetArgs() const {
   return state_->positionals;
 }
 
+const CLIArgList& App::GetCommandLine() const {
+  REX_CHECK(state_->stage != State::Stage::kNone, "GetCommandLine is valid from the start of Init");
+  return state_->args;
+}
+
 void App::RequestShutdown() {
   rex::app::RequestShutdown(0);
 }
@@ -281,10 +286,6 @@ void App::ReportError(std::string_view message) {
 
 platform::CrashReporterOptions App::GetCrashOptions() {
   return {};
-}
-
-bool App::ToleratesBrokenConfig() const {
-  return false;
 }
 
 rex::ui::IUISystem* App::FindUI() {
@@ -372,7 +373,9 @@ Result<void> App::Init(const CLIArgList& args) {
     if (auto set = name.SetText(SettingLayer::kTitle, state.name); !set) {
       return failed("name", set.error());
     }
-    if (auto set = root.SetText(SettingLayer::kTitle, DefaultRoot(state.name).string()); !set) {
+    if (auto set =
+            root.SetText(SettingLayer::kTitle, rex::string::PathToUTF8(DefaultRoot(state.name)));
+        !set) {
       return failed("root", set.error());
     }
     LogOpenFileLimit();
@@ -385,9 +388,7 @@ Result<void> App::Init(const CLIArgList& args) {
       return failed("command line action", valid.error());
     }
     std::vector<CLIActionHit> hits;
-    if (auto parsed = rex::app::detail::ParseCommandLine(state.args, actions, &hits); !parsed) {
-      return failed("command line", parsed.error());
-    }
+    rex::app::detail::ParseCommandLine(state.args, actions, &hits);
     for (const std::string& positional : state.args.GetPositionals()) {
       state.positionals.push_back(positional);
     }
@@ -396,6 +397,18 @@ Result<void> App::Init(const CLIArgList& args) {
         return failed("command line action", handled.error());
       }
     }
+    if (const std::filesystem::path file = REX_PATHS().config_file.Get(); !file.empty()) {
+      if (auto pinned = REX_PATHS().config_file.Set(SettingLayer::kRuntime, file); !pinned) {
+        REXLOG_WARN("{}", pinned.error().GetDescription());
+      }
+      std::error_code exists;
+      if (std::filesystem::exists(file, exists)) {
+        if (auto loaded = settings.Load(file, SettingLayer::kFile); !loaded) {
+          REXLOG_WARN("{}, so the config file is ignored", loaded.error().GetDescription());
+        }
+      }
+    }
+    settings_control.ApplyEnvironment();
     if (!single_instance.Get().empty()) {
       auto lock = platform::InstanceLock::Acquire(single_instance.Get());
       if (!lock) {
@@ -403,56 +416,10 @@ Result<void> App::Init(const CLIArgList& args) {
       }
       state.lock.emplace(std::move(*lock));
     }
-    // A config file that fails to load fails Init, naming the file, unless the program asks to go
-    // on (ToleratesBrokenConfig). A program for players does: someone whose file is broken (a typo
-    // from hand editing, a half written save, a value an older version accepted) must still get
-    // into the title. A file that cannot be read or is not valid TOML is kept next to itself as
-    // <file>.unreadable.bak and the start goes on with the defaults and the layers above the file.
-    // A file that parses but holds a key the settings refuse keeps every other key: the refused
-    // key is skipped and named in a warning, and the file stays as it is. The problems are logged
-    // once the log file is open.
-    std::vector<std::string> config_problems;
-    if (const std::filesystem::path file = REX_PATHS().config_file.Get(); !file.empty()) {
-      std::error_code exists;
-      if (std::filesystem::exists(file, exists)) {
-        const bool tolerant = ToleratesBrokenConfig();
-        std::vector<std::string> skipped;
-        auto loaded = tolerant ? settings.LoadSkippingRefused(file, SettingLayer::kFile, skipped)
-                               : settings.Load(file, SettingLayer::kFile);
-        for (std::string& line : skipped) {
-          config_problems.push_back(std::move(line));
-        }
-        if (!loaded) {
-          if (!tolerant) {
-            return failed("config file", loaded.error());
-          }
-          config_problems.push_back(
-              std::format("config file not used, {}", loaded.error().GetDescription()));
-          std::filesystem::path backup = file;
-          backup += ".unreadable.bak";
-          std::error_code copied;
-          std::filesystem::copy_file(file, backup,
-                                     std::filesystem::copy_options::overwrite_existing, copied);
-          if (copied) {
-            config_problems.push_back(std::format("the unreadable config file could not be kept "
-                                                  "as {}, {}",
-                                                  backup.string(), copied.message()));
-          } else {
-            config_problems.push_back(std::format(
-                "the unreadable config file is kept as {}, the start goes on with the defaults",
-                backup.string()));
-          }
-        }
-      }
-    }
-    settings_control.ApplyEnvironment();
 
     logger_control.ApplySettled();
     if (auto opened = logger_control.OpenFile(log_root.Get(), state.name); !opened) {
       REXLOG_WARN("{}", opened.error().GetDescription());
-    }
-    for (const std::string& problem : config_problems) {
-      REXLOG_WARN("{}", problem);
     }
     State::DrainNotices(settings_control);
 
@@ -515,28 +482,22 @@ Result<void> App::Init(const CLIArgList& args) {
     return Fail("OnInit", initialized.error());
   }
   state.on_init_done = true;
-  REX_TRY_VOID(ReportUnknownSettings());
+  ReportUnknownSettings();
   state.init_done = true;
   return Ok();
 }
 
-Result<void> App::ReportUnknownSettings() {
-  std::string hard;
+void App::ReportUnknownSettings() {
   for (const UnknownSetting& unknown :
        state_->private_host->Get<ISettingsRegistryControl>()->TakeUnknown()) {
-    if (unknown.layer == SettingLayer::kCommandLine) {
-      hard += std::format("{}unknown setting '{}' from CommandLine", hard.empty() ? "" : ", ",
-                          unknown.name);
-    } else if (unknown.layer == SettingLayer::kFile ||
-               unknown.layer == SettingLayer::kEnvironment) {
+    if (unknown.layer == SettingLayer::kCommandLine || unknown.layer == SettingLayer::kFile ||
+        unknown.layer == SettingLayer::kEnvironment) {
       REXLOG_WARN("unknown setting '{}' from {}", unknown.name,
-                  unknown.layer == SettingLayer::kFile ? "Config" : "Environment");
+                  unknown.layer == SettingLayer::kCommandLine ? "CommandLine"
+                  : unknown.layer == SettingLayer::kFile      ? "Config"
+                                                              : "Environment");
     }
   }
-  if (!hard.empty()) {
-    return Fail("command line", Error(ErrorCategory::kConfig, std::move(hard)));
-  }
-  return Ok();
 }
 
 void App::Run() {

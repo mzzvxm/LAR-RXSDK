@@ -10,6 +10,7 @@
  */
 
 #include <bit>
+#include <bitset>
 #include <algorithm>
 #include <chrono>
 #include <cinttypes>
@@ -75,6 +76,18 @@ void StoreRelease(IPhysicalMemory& memory, u32 address, u32 value) {
 u32 LoadAcquire(IPhysicalMemory& memory, u32 address) {
   auto value = memory.LoadAcquire32(address & kPhysicalAddressMask);
   return value ? rex::byte_swap(*value) : 0;
+}
+
+// GetRegisterInfo is a switch over every register; this is one bit per register.
+bool IsKnownRegister(u32 index) {
+  static const std::bitset<xenos::RegisterFile::kRegisterCount> kKnown = [] {
+    std::bitset<xenos::RegisterFile::kRegisterCount> bits;
+    for (u32 i = 0; i < xenos::RegisterFile::kRegisterCount; ++i) {
+      bits[i] = xenos::RegisterFile::GetRegisterInfo(i) != nullptr;
+    }
+    return bits;
+  }();
+  return kKnown[index];
 }
 
 }  // namespace
@@ -451,14 +464,10 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
 
   // Volatile for the WAIT_REG_MEM loop.
   const_cast<volatile u32&>(regs.values[index]) = value;
-#ifndef NDEBUG
-  // Diagnostic only. The lookup is a large switch and this runs for every
-  // register write; it showed up as 8.7% of the GPU command thread.
-  if (!regs.GetRegisterInfo(index)) {
+  if (!IsKnownRegister(index)) [[unlikely]] {
     REXGPU_WARN_ONCE(unknown_write_once_, index, "GPU: Write to unknown register ({:04X} = {:08X})",
                      index, value);
   }
-#endif
 
   if (IsSpecialRegister(index)) {
     HandleSpecialRegisterWrite(index, value);
@@ -690,9 +699,9 @@ void CommandProcessor::SyncCoherency() {
   regs_volatile[std::to_underlying(xenos::Register::COHER_STATUS_HOST)] = 0;
 }
 
-void CommandProcessor::PrepareForWait() {}
+void CommandProcessor::PrepareForWait(bool /*is_memory*/, u32 /*address*/, u32 /*attempt*/) {}
 
-void CommandProcessor::ReturnFromWait() {}
+void CommandProcessor::ReturnFromWait(bool /*is_memory*/, u32 /*address*/, u32 /*attempt*/) {}
 
 u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
   REX_PROFILE_SCOPE("gpu");
@@ -791,16 +800,14 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, u32 packet
 
   u32 base_index = (packet & 0x7FFF);
   u32 write_one_reg = (packet >> 15) & 0x1;
-  if (!write_one_reg) {
-    // A block of consecutive registers: the range path lets the driver copy ordinary registers in
-    // bulk instead of one virtual WriteRegister call per register. Same registers, same order.
+  if (write_one_reg || count == 1) {
+    // One register: a range would cost more than the single write.
+    for (u32 m = 0; m < count; m++) {
+      WriteRegister(base_index, reader->ReadAndSwap<u32>());
+    }
+  } else {
+    // As a range, so that a backend can take a block of shader constants at once.
     WriteRegisterRangeFromRing(reader, base_index, count);
-    return true;
-  }
-  for (u32 m = 0; m < count; m++) {
-    u32 reg_data = reader->ReadAndSwap<u32>();
-    u32 target_index = write_one_reg ? base_index : base_index + m;
-    WriteRegister(target_index, reg_data);
   }
 
   return true;
@@ -1127,24 +1134,14 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
         break;
     }
     if (!matched) {
+      PrepareForWait(is_memory, poll_reg_addr, attempts);
+      back_off();
       if (wait >= 0x100) {
-        PrepareForWait();
-        if (!graphics_system_->IsVSyncEnabled()) {
-          back_off();
-        } else {
-          rex::platform::SleepFor(std::chrono::milliseconds(wait / 0x100));
-        }
         rex::platform::SyncMemory();
-        ReturnFromWait();
-
-        if (!worker_running_) {
-          return false;
-        }
-      } else {
-        back_off();
-        if (!worker_running_) {
-          return false;
-        }
+      }
+      ReturnFromWait(is_memory, poll_reg_addr, attempts);
+      if (!worker_running_) {
+        return false;
       }
     }
   } while (!matched);

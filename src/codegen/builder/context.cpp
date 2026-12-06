@@ -589,6 +589,8 @@ void BuilderContext::EmitMidAsmHook() {
   if (takes_r1) {
     Println("\t}}");
   }
+
+  csr_state = CSRState::kUnknown;
 }
 
 void BuilderContext::EmitVecFPBinary(const char* simd_op) {
