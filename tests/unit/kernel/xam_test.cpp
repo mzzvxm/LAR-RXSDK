@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <system_error>
 
+#include <rex/filesystem/xdbf.h>
 #include <rex/kernel/types/content.h>
 #include <rex/kernel/types/io.h>
 #include <rex/kernel/title_runtime.h>
@@ -442,5 +443,17 @@ REX_TEST_CASE("XAM: the logon title and age group return what an offline console
     c.Store32(age_group, 0xFFFFFFFFu);
     CHECK(c.XAM("XamUserGetAgeGroup", {0, age_group, 0}) == rex::kernel::X_ERROR_FUNCTION_FAILED);
     CHECK(c.Load32(age_group) == 0xFFFFFFFFu);
+  });
+}
+
+REX_TEST_CASE("XAM: a title without an executable has no title ID or title database",
+              "[kernel][xam]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& caller) {
+    auto& runtime = caller.GetRuntime();
+    CHECK(runtime.GetTitleID() == 0);
+    auto database = runtime.GetTitleXDBF();
+    REQUIRE(database);
+    CHECK_FALSE(database->IsValid());
   });
 }
