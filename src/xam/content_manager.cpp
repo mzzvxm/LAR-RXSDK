@@ -941,7 +941,10 @@ u32 ContentManager::GetTitleID() const {
 std::unique_ptr<rex::filesystem::IXDBFTitleData> ContentManager::GetTitleXDBF() const {
   auto module =
       title_.objects.Get<kernel::ILoadedModule>(title_.modules.GetExecutable().value_or(0));
-  REX_ASSERT(module);
+  if (!module) {
+    // No executable is loaded, so there is no title database: hand back an empty one.
+    return title_.file_system_factory.OpenXDBF(nullptr, 0);
+  }
   return GetModuleXDBF(*module);
 }
 
