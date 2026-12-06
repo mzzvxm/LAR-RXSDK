@@ -223,7 +223,8 @@ REX_TEST_CASE_METHOD(Fixture, "write listener invalidates shared memory", "[gpu]
 REX_TEST_CASE_METHOD(Fixture, "a watch removed under the lock does not fire", "[gpu][xenos]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
-  TestSharedMemory shared(title);
+  TestXenosSettings settings;
+  TestSharedMemory shared(title, settings);
   REQUIRE(title.listeners.size() == 1);
 
   constexpr rex::u32 kStart = 0x10000;

@@ -2260,7 +2260,7 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
   EndSubmission(true);
 }
 
-void D3D12CommandProcessor::PrepareForWait() {
+void D3D12CommandProcessor::PrepareForWait(bool is_memory, u32 address, u32 attempt) {
   // This thread is about to spin (SwitchToThread in a loop) or wait for more
   // guest commands, while the submission thread may still be replaying and
   // submitting the lists of the guest command buffer that just ended. Spinning
@@ -2271,7 +2271,7 @@ void D3D12CommandProcessor::PrepareForWait() {
   // wait made no difference on the integrated Radeon in the fork's runs (msaa-line-guard note); it
   // is kept because it is cheap. Drop this override if an A/B on the iGPU shows nothing.
   AwaitSubmissionThread();
-  CommandProcessor::PrepareForWait();
+  CommandProcessor::PrepareForWait(is_memory, address, attempt);
 }
 
 void D3D12CommandProcessor::OnPrimaryBufferEnd() {

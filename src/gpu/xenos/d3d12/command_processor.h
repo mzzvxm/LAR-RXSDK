@@ -251,7 +251,7 @@ class D3D12CommandProcessor : public CommandProcessor {
    * The command processor is about to idle or wait on a register or memory condition: the
    * submission thread puts its lists in the queue first.
    */
-  void PrepareForWait() override;
+  void PrepareForWait(bool is_memory, u32 address, u32 attempt) override;
 
   /**
    * The host side of the guest occlusion queries, see
