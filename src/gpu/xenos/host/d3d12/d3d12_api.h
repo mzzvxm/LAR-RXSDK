@@ -46,6 +46,15 @@ __CRT_UUID_DECL(IDXGraphicsAnalysis, 0x9f251514, 0x9d4d, 0x4902, 0x9d, 0x60, 0x1
 #include <wrl/client.h>
 #include <dxcapi.h>
 #include "DxbcConverter.h"
+#if defined(__MINGW32__) && defined(__CRT_UUID_DECL) && !defined(__ID3D12GraphicsCommandList8_INTERFACE_DEFINED__)
+// Older mingw-w64 headers stop at List7. Keep the List8 layout and IID from DirectX-Headers.
+struct ID3D12GraphicsCommandList8 : public ID3D12GraphicsCommandList7 {
+  virtual void STDMETHODCALLTYPE OMSetFrontAndBackStencilRef(UINT FrontStencilRef,
+                                                              UINT BackStencilRef) = 0;
+};
+__CRT_UUID_DECL(ID3D12GraphicsCommandList8, 0xee936ef9, 0x599d, 0x4d28, 0x93, 0x8e, 0x23, 0xc4, 0xad,
+                0x05, 0xce, 0x51)
+#endif
 #if defined(__MINGW32__) && defined(__CRT_UUID_DECL)
 // mingw-w64's __uuidof needs a declaration per interface; the DXC headers
 // only carry MSVC's __declspec(uuid).
