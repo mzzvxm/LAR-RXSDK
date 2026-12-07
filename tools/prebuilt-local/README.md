@@ -20,8 +20,8 @@ repeats from the launcher (`tools.json`, `tools-linux.json`, `SdkStep`, `LinuxBu
 
 | File | What it does | Runs on |
 |---|---|---|
-| `build-windows.ps1 -Commit <sha> -Out <dir> [-Tools <dir>] [-VulkanSdk <dir>]` | the workflow's `windows` job: llvm-mingw build, `.zip`, `.sha256` | Windows PowerShell 5.1 |
-| `build-linux.sh <sha> <outdir>` | the workflow's `linux` job: the launcher's kit, `.tar.br`, `.sha256` | WSL (Ubuntu 26.04 here) |
+| `build-windows.ps1 -Commit <sha> -Out <dir> [-VulkanSdk <dir>]` with either `-Tools <dir>` or `-DownloadTools` | the workflow's `windows` job: llvm-mingw build, `.zip`, `.sha256` | Windows PowerShell 5.1 |
+| `build-linux.sh <sha> <outdir>` | the workflow's `linux` job: the launcher's kit, `.tar.br`, `.sha256` | Linux or WSL |
 | `manifest.py <sha> <outdir>` | the workflow's `manifest` job: `sdk-prebuilt-<12>.json` | Python 3, either side |
 | `upload.ps1 -Commit <sha> -Out <dir> [-DryRun]` | makes the release if needed, uploads the files, the json last | Windows, needs `gh` signed in |
 
@@ -29,28 +29,28 @@ repeats from the launcher (`tools.json`, `tools-linux.json`, `SdkStep`, `LinuxBu
 
 Use the 40-digit commit of the head of the `LARecomp` branch on GitHub (the launcher asks for the release of that commit;
 `git ls-remote https://github.com/mzzvxm/LAR-RXSDK.git refs/heads/LARecomp`). It has to be pushed: the scripts clone it from
-GitHub, and the release's tag is made on it. Use one short output folder for everything, for example `C:\mcv\pb\<12 digits>`
+GitHub, and the release's tag is made on it. Use one short `<out folder>` for everything
 (FFmpeg's tree has paths near Windows' 260 character limit).
 
 1. **Windows SDK** (nothing else heavy running; a build overlapping a game measurement spoils both):
 
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File C:\mcv\larecomp\sdk\wt-ci\tools\prebuilt-local\build-windows.ps1 `
-     -Commit <40 digits> -Out C:\mcv\pb\<12 digits>
+   powershell -NoProfile -ExecutionPolicy Bypass -File '<SDK checkout>\tools\prebuilt-local\build-windows.ps1' `
+     -Commit '<40 digits>' -Out '<out folder>' -Tools '<tools folder>'
    ```
 
-   `-Tools` defaults to `C:\mcv\base\tools` (llvm-mingw 20250709, CMake 4.4.4, Ninja 1.13.2 are there and are used when their
-   folder name and `--version` match the pins; otherwise the pinned file is downloaded and its SHA-256 checked).
-   `-VulkanSdk` defaults to `VULKAN_SDK`, else the newest `C:\VulkanSDK\<version>` (1.4.363.0 is on this PC); it needs
+   `-Tools <tools folder>` uses local copies whose folder names and versions match the pins, with downloads as a fallback.
+   `-DownloadTools` skips the local lookup and uses the pinned toolchain under `<out folder>\tools-dl`.
+   `-VulkanSdk` defaults to `VULKAN_SDK`, else the newest `C:\VulkanSDK\<version>`. It needs
    `Include\vulkan`, `Include\vma`, `Lib\vulkan-1.lib` and headers 1.4.313 or newer. Only the headers are used, nothing of it is
    shipped. `-Clean` starts from nothing, `-Jobs N` limits the compilers, `-SubmoduleDonor ''` stops it borrowing the submodule
-   objects of `C:\mcv\base\sdk-src` (v0.10's checkout: v0.11's new submodules, excrypt and tlsf, and its newer sdl3 are fetched
-   from the network; `C:\mcv\base\sdk-src-011` from `make-sdk-tree-011.ps1 -Stage base` is a better donor).
+   objects. This is also the default. Pass `-SubmoduleDonor '<donor checkout>'` to borrow objects from a local SDK checkout.
+   Any submodule objects absent from the donor are downloaded.
 
 2. **Linux SDK**, after the Windows build has finished:
 
    ```bash
-   wsl -d Ubuntu -- bash /mnt/c/mcv/larecomp/sdk/wt-ci/tools/prebuilt-local/build-linux.sh <40 digits> /mnt/c/mcv/pb/<12 digits>
+   wsl -- bash '<SDK checkout>/tools/prebuilt-local/build-linux.sh' '<40 digits>' '<out folder>'
    ```
 
    The kit pieces (LLVM, sysroot, CMake, Ninja) are taken from `~/kit/out` when their SHA-256 and size are the pinned ones
@@ -62,7 +62,7 @@ GitHub, and the release's tag is made on it. Use one short output folder for eve
 3. **The json**, from either side:
 
    ```
-   python -I C:\mcv\larecomp\sdk\wt-ci\tools\prebuilt-local\manifest.py <40 digits> C:\mcv\pb\<12 digits>
+   python -I "<SDK checkout>/tools/prebuilt-local/manifest.py" "<40 digits>" "<out folder>"
    ```
 
    It measures the archives, cross-checks the `.sha256` files, the `fragment-*.json` the builds wrote and the commit inside
@@ -72,7 +72,7 @@ GitHub, and the release's tag is made on it. Use one short output folder for eve
 4. **Upload**, the main session only (it writes to GitHub). First `-DryRun`, then for real:
 
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File ...\upload.ps1 -Commit <40 digits> -Out C:\mcv\pb\<12 digits> -DryRun
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\upload.ps1 -Commit '<40 digits>' -Out '<out folder>' -DryRun
    ```
 
    It checks the account's push access and that the commit exists on GitHub, checks the files against the json, makes the
@@ -89,7 +89,7 @@ GitHub, and the release's tag is made on it. Use one short output folder for eve
 | Clone and submodules | 1 to 5 min (the donor saves the big downloads) | 1 to 5 min |
 | Kit | none (the PC's tools) | 2 to 3 min the first time (unpacking LLVM and the sysroot), then reused |
 | Configure | about 1 min | 1 to 2 min |
-| Build | 3 to 10 min (an earlier llvm-mingw check on this PC timed the configure at 45 s and the build at 47 s, not necessarily from a cold start) | 5 to 15 min |
+| Build | 3 to 10 min | 5 to 15 min |
 | Install, checks, archive | about 1 min (a 19 MB zip) | 2 to 3 min (`brotli -q 11` is slow) |
 | Disk | 2 to 3 GB in `work`, a 19 MB result | the same, plus about 1.5 GB for the kit |
 
@@ -97,7 +97,7 @@ The WSL VM gets half of the PC's RAM by default; if the Linux build runs out of 
 
 ## What differs from the workflow
 
-- **Where it is built**: on this PC, not on a runner. The release text does not say so (it is the workflow's text).
+- **Where it is built**: the scripts run locally and use the workflow's release text.
 - **Windows tools**: the PC's copies of llvm-mingw, CMake and Ninja when they are the pinned versions (checked by folder
   name and `--version`, not by hash), else the pinned downloads.
 - **Windows git**: the PC's git, with `core.longpaths` on and `core.symlinks` off for the run only (the runner's setup);
@@ -121,7 +121,7 @@ The WSL VM gets half of the PC's RAM by default; if the Linux build runs out of 
 - **Version number**: the SDK's version comes from `git describe` over the tags; the public repository has no tags, so the
   workflow's `fetch-tags` finds none and the launcher's own clone finds none either. These scripts clone the public
   repository too, so the number is the same (v0.11: `cmake/rex_version.cmake` gives `0.11.0.0-dev.unknown` with a warning, and
-  the modules log it as their build identity). A build from the local clone `C:\mcv\larecomp\sdk\LAR-RXSDK` would show
+  the modules log it as their build identity). A build from a local clone that contains upstream tags would show
   `0.11.0.<n>-dev.g...` because that clone also has the upstream tags: that is why the scripts do not use it.
 
 ## CHECK (not verified; no build was run)
@@ -147,7 +147,7 @@ The WSL VM gets half of the PC's RAM by default; if the Linux build runs out of 
 - Linux: that the kit's `clang` and `ld.lld` run on Ubuntu 26.04 (the "Try the kit" step builds and runs a `<format>`
   program first), and that `rexglue --version` finds every library it needs on the host; `SKIP_START_CHECK=1` goes on
   when only that last check fails (say so, the workflow's check is fatal).
-- Both: borrowing the submodule objects from `C:\mcv\base\sdk-src` (`submodule.alternateLocation`) was tried for two
+- Both: borrowing the submodule objects from a donor checkout (`submodule.alternateLocation`) was tried for two
   submodules; the rest fall back to the network by themselves.
 - The pieces that were tested without a build: the pin comparison with the workflow (it refuses a changed pin), the
   FFmpeg and libmspack edits on copies of the real files, the zip writer, the kit pieces' hashes and unpacking.

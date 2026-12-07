@@ -5,7 +5,7 @@
 # the options that v0.11 renamed or dropped. NOT RUN: nothing here has been built against v0.11 (see docs/prebuilt-sdk.md, CHECK).
 <#
 .SYNOPSIS
-    Builds the prebuilt Windows SDK of one commit on this PC: the "windows" job of
+    Builds the prebuilt Windows SDK of one commit locally: the "windows" job of
     .github/workflows/prebuilt-sdk.yaml as a script (Windows PowerShell 5.1, no extra modules).
 
 .DESCRIPTION
@@ -19,7 +19,7 @@
       1. checks its own pins against ../../.github/workflows/prebuilt-sdk.yaml
       2. the toolchain: llvm-mingw 20250709 (UCRT), CMake 4.4.4, Ninja 1.13.2. The copies in -Tools are used when
          their folder name and `--version` match the pins; otherwise the pinned file is downloaded and its SHA-256
-         checked, as the workflow does. Also the Vulkan SDK of this PC (-VulkanSdk): v0.11 compiles its Vulkan
+         checked, as the workflow does. Also the Vulkan SDK specified by -VulkanSdk: v0.11 compiles its Vulkan
          driver against the SDK's headers and VMA (it has no Vulkan submodules any more), 1.4.313 or newer
       3. a clean checkout of the commit (a blobless clone of the repository, detached at the commit, with all
          submodules filled recursively, like actions/checkout with fetch-depth 0 and submodules: recursive)
@@ -38,11 +38,12 @@
     The release will be sdk-<its first 12 digits>.
 
 .PARAMETER Out
-    The folder that receives the result. Keep the path SHORT (for example C:\mcv\pb\<12 digits>): FFmpeg's tree
+    The folder that receives the result. Keep the path short: FFmpeg's tree
     has paths near the 260 character limit.
 
 .PARAMETER Tools
     The folder that holds llvm-mingw-20250709-ucrt-x86_64, cmake-4.4.4-windows-x86_64 and ninja-1.13.2.
+    Required unless -DownloadTools is set.
 
 .PARAMETER VulkanSdk
     The LunarG Vulkan SDK folder (the one that holds Include\vulkan, Include\vma and Lib\vulkan-1.lib), 1.4.313 or
@@ -53,12 +54,12 @@
 
 .PARAMETER Source
     Where the repository is cloned from. The default is the public repository, like the workflow. Do not point it
-    at a partial clone on this PC (a blobless clone cannot serve its missing files).
+    at a partial clone (a blobless clone cannot serve its missing files).
 
 .PARAMETER SubmoduleDonor
     A checkout of the SDK that has its submodules (git folders under .git\modules). Its objects are borrowed
     (alternates) so that the submodules are not downloaded again; what it lacks is fetched from the network as
-    usual. Pass '' to turn this off.
+    usual. The default is ''.
 
 .PARAMETER Jobs
     Compiler jobs (CMAKE_BUILD_PARALLEL_LEVEL). 0 (default): Ninja's own choice, as on the runner.
@@ -74,16 +75,16 @@
     Do not compare the pins with the workflow file.
 
 .EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File build-windows.ps1 -Commit f0f34904c579e4b81537cef2fce46afb716388e0 -Out C:\mcv\pb\f0f34904c579
+    powershell -NoProfile -ExecutionPolicy Bypass -File build-windows.ps1 -Commit '<40 digits>' -Out '<out folder>' -Tools '<tools folder>'
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Commit,
     [Parameter(Mandatory = $true)][string]$Out,
-    [string]$Tools = 'C:\mcv\base\tools',
+    [string]$Tools,
     [string]$VulkanSdk = '',
     [string]$Source = 'https://github.com/mzzvxm/LAR-RXSDK.git',
-    [string]$SubmoduleDonor = 'C:\mcv\base\sdk-src',
+    [string]$SubmoduleDonor = '',
     [int]$Jobs = 0,
     [switch]$Clean,
     [switch]$DownloadTools,
@@ -92,6 +93,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+
+if ([string]::IsNullOrWhiteSpace($Tools) -and -not $DownloadTools) {
+    throw 'Pass -Tools <tools folder> or use -DownloadTools.'
+}
 
 # PowerShell variable names are not case sensitive: $Out, $Tools and $Commit are parameters, so no variable below
 # may be called out, tools or commit (the workflow's own names for them).
@@ -289,7 +294,7 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $OutRoot = (Resolve-Absolute $Out).TrimEnd('\')
-$ToolsRoot = (Resolve-Absolute $Tools).TrimEnd('\')
+$ToolsRoot = if ([string]::IsNullOrWhiteSpace($Tools)) { '' } else { (Resolve-Absolute $Tools).TrimEnd('\') }
 $WorkRoot = Join-Path $OutRoot 'work'
 $SrcDir = Join-Path $WorkRoot 'src'
 $BuildDir = Join-Path $WorkRoot 'build'
@@ -312,7 +317,7 @@ $exitCode = 0
 try {
     Write-Host "build-windows.ps1: commit '$Commit', out $OutRoot"
 
-    if ($OutRoot.Length -gt 60) { Write-Warning "The -Out path is long ($($OutRoot.Length) characters); FFmpeg's tree needs the room. Something like C:\mcv\pb\<12 digits> is better." }
+    if ($OutRoot.Length -gt 60) { Write-Warning "The -Out path is long ($($OutRoot.Length) characters). Use a shorter folder for FFmpeg's tree." }
 
     # -------------------------------------------------------------------------------------------------------
     Start-Phase '1/8 pins agree with the workflow'
@@ -390,10 +395,12 @@ try {
     $gitCommand = Get-Command git.exe -ErrorAction SilentlyContinue
     if ($null -ne $gitCommand) { $git = $gitCommand.Source } else {
         $git = ''
-        foreach ($miniGit in @(Get-ChildItem -LiteralPath $ToolsRoot -Directory -Filter 'mingit-*' -ErrorAction SilentlyContinue)) {
-            if (Test-Path -LiteralPath "$($miniGit.FullName)\cmd\git.exe") { $git = "$($miniGit.FullName)\cmd\git.exe" }
+        if ($ToolsRoot) {
+            foreach ($miniGit in @(Get-ChildItem -LiteralPath $ToolsRoot -Directory -Filter 'mingit-*' -ErrorAction SilentlyContinue)) {
+                if (Test-Path -LiteralPath "$($miniGit.FullName)\cmd\git.exe") { $git = "$($miniGit.FullName)\cmd\git.exe" }
+            }
         }
-        if ($git -eq '') { throw "No git.exe on PATH and no mingit-* in $ToolsRoot." }
+        if ($git -eq '') { throw 'No git.exe on PATH. Install Git or pass -Tools with a mingit-* folder.' }
         $env:PATH = (Split-Path -Parent $git) + ';' + $env:PATH
     }
     Write-Host ('git: ' + $git + '  ' + (Get-VersionLine $git '--version'))

@@ -33,7 +33,7 @@
     Show the commands that write, and run only the ones that read.
 
 .EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File upload.ps1 -Commit f0f34904c579e4b81537cef2fce46afb716388e0 -Out C:\mcv\pb\f0f34904c579 -DryRun
+    powershell -NoProfile -ExecutionPolicy Bypass -File upload.ps1 -Commit '<40 digits>' -Out '<out folder>' -DryRun
 #>
 [CmdletBinding()]
 param(

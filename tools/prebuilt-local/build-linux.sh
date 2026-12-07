@@ -8,7 +8,7 @@
 # 5), which is unverified for v0.11.
 # build-linux.sh <commit> <outdir>
 #
-# Builds the prebuilt Linux SDK of one commit on this PC (in WSL), as the "linux" job of
+# Builds the prebuilt Linux SDK of one commit locally, as the "linux" job of
 # .github/workflows/prebuilt-sdk.yaml does. The workflow is the source of truth: this script repeats its steps with
 # the same pins, the same kit, the same clang.cfg, the same configure line, the same checks and the same file
 # names, so the .tar.br made here is the one the workflow would have made. It exists because the workflow could
@@ -20,9 +20,9 @@
 #   <outdir>   receives lar-rxsdk-prebuilt-<12>-linux-x86_64-linux-kit-5.tar.br, its .sha256 and fragment-linux.json.
 #              A Windows folder is fine (/mnt/c/...), and it can be the same folder build-windows.ps1 writes to.
 #
-# Needs in WSL: bash, git, curl, tar, unzip, brotli, python3, coreutils (all present in Ubuntu 26.04 here; no jq
+# Needs in Linux or WSL: bash, git, curl, tar, unzip, brotli, python3, coreutils (no jq
 # and no gh: json is written with python3, and the upload is done from Windows). Also /usr/bin/wayland-scanner (Ubuntu package
-# libwayland-bin) when the kit's own wayland-scanner does not run on the host (Ubuntu 26.04 has no libxml2.so.2): without a
+# libwayland-bin) when the kit's own wayland-scanner cannot run on the host (for example, if libxml2.so.2 is missing). Without a
 # working scanner SDL is built without its Wayland driver, and this script stops before it packs such an SDK (step 6).
 #
 # Environment (all optional):
@@ -38,8 +38,7 @@
 #   SDK_REPO_URL       the repository to clone (default https://github.com/mzzvxm/LAR-RXSDK.git; not a local
 #                      partial clone, which cannot serve its missing files)
 #   SUBMODULE_DONOR    a checkout of the SDK with its submodules (git folders under .git/modules) whose objects are
-#                      borrowed so that the submodules are not downloaded again (default /mnt/c/mcv/base/sdk-src when
-#                      it exists; set it empty to turn this off)
+#                      borrowed so that the submodules are not downloaded again. Empty by default (no donor).
 #   VULKAN_INCLUDE_DIR the folder that holds vulkan/vulkan_core.h (1.4.313 or newer, v0.11's minimum) and vma/vk_mem_alloc.h: a Vulkan
 #                      SDK's include folder. Default: the newest /mnt/c/VulkanSDK/<version>/Include of the Windows PC (the headers do
 #                      not depend on the platform), else ${KIT}/vulkan-include. The kit's own sysroot is Ubuntu 22.04's (Vulkan 1.3.204
@@ -51,11 +50,11 @@
 #   CLEAN=1            delete the work folder of this commit first (without it a finished checkout is reused)
 #   SKIP_START_CHECK=1 do not fail when `rexglue --version` does not start here (see the step; say so when you use it)
 #
-# Host: the workflow runs on ubuntu-22.04; this runs on whatever the WSL distro is (Ubuntu 26.04 here). The kit brings
+# Host: the workflow runs on Ubuntu 22.04. This script uses the host's Linux or WSL distribution. The kit brings
 # its own compiler, C++ library and sysroot (an Ubuntu 22.04 sysroot, glibc 2.35), and the SDK is compiled and linked
 # against that sysroot, so the host's distro should not change the result.
 # CHECK: the kit's own tools (clang, lld, cmake, ninja) run on the host, so the host needs a glibc at least as new as the
-# sysroot's (26.04 has 2.42) and whatever shared libraries the kit's clang needs (the "Try the kit" step finds out);
+# sysroot's and whatever shared libraries the kit's clang needs (the "Try the kit" step finds out);
 # and `rexglue --version` is run on the host at the end, which needs libgcc_s.so.1 and the SDK's other libraries there.
 
 set -euo pipefail
@@ -97,7 +96,7 @@ SDK_REPO_URL=${SDK_REPO_URL:-https://github.com/mzzvxm/LAR-RXSDK.git}
 WORK_BASE=${WORK_BASE:-${HOME}/prebuilt-sdk-work}
 CACHE_DIR=${CACHE_DIR:-${HOME}/.cache/larecomp-prebuilt-sdk}
 LOCAL_KIT_DIR=${LOCAL_KIT_DIR-${HOME}/kit/out}
-SUBMODULE_DONOR=${SUBMODULE_DONOR-/mnt/c/mcv/base/sdk-src}
+SUBMODULE_DONOR=${SUBMODULE_DONOR-}
 CLEAN=${CLEAN:-0}
 SKIP_START_CHECK=${SKIP_START_CHECK:-0}
 JOBS=${JOBS:-}
@@ -375,7 +374,7 @@ if [ -n "${JOBS}" ]; then jobs_args=(--parallel "${JOBS}"); fi
 # wayland-scanner: SDL's configure (cmake/sdlchecks.cmake, CheckWayland) runs `wayland-scanner --version` and, when that does not
 # work, drops SDL's Wayland video driver WITHOUT an error (one cmake warning, "Failed to get wayland-scanner version"): the SDK then
 # has X11 only and a game on a Wayland desktop says "SDL_InitSubSystem failed: wayland not available". The kit's scanner
-# (sysroot/hostbin, an Ubuntu 22.04 binary) needs libxml2.so.2; Ubuntu 26.04 has only libxml2.so.16, so it exits 127 here. The
+# (sysroot/hostbin, an Ubuntu 22.04 binary) needs libxml2.so.2 and exits 127 on hosts that only have libxml2.so.16. The
 # workflow's runner (ubuntu-22.04) runs it fine, so nothing is passed there. When it does not run, the host's own scanner
 # (Ubuntu package libwayland-bin) generates SDL's protocol sources instead: its output compiles against the kit's wayland 1.20
 # headers. Neither runs: stop here, an SDK without the Wayland driver must not be built (the checks of step 6 would stop it too).
