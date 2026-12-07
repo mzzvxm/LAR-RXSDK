@@ -506,20 +506,29 @@ REX_TEST_CASE("net: a bind to a port in use fails with WSAEADDRINUSE", "[kernel]
 }
 
 REX_TEST_CASE("net: the offline title address reaches its low-port listener", "[kernel][net]") {
-  KernelFixture fixture;
-  fixture.RunOnGuestThread([](Caller& c) {
-    constexpr u32 kTitlePort = 1000;
+  constexpr u32 kTitlePort = 1000;
 #if REX_PLATFORM_WIN32
-    constexpr u32 kExpectedPort = kTitlePort;
+  constexpr u32 kExpectedPort = kTitlePort;
 #else
-    constexpr u32 kExpectedPort = kTitlePort + 10000;
+  constexpr u32 kExpectedPort = kTitlePort + 10000;
 #endif
+  KernelFixture fixture;
+  bool listener_bound = false;
+  u32 bind_error = 0;
+  fixture.RunOnGuestThread([&](Caller& c) {
     REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
     const u32 receiver = c.XAM("NetDll_socket", {0, 2, 2, 17});
     const u32 sender = c.XAM("NetDll_socket", {0, 2, 2, 17});
     REQUIRE(receiver != kSocketError);
     REQUIRE(sender != kSocketError);
-    REQUIRE(c.XAM("NetDll_bind", {0, receiver, LoopbackAddress(c, kTitlePort), 16}) == 0);
+    listener_bound = c.XAM("NetDll_bind", {0, receiver, LoopbackAddress(c, kTitlePort), 16}) == 0;
+    if (!listener_bound) {
+      bind_error = c.XAM("NetDll_WSAGetLastError");
+      REQUIRE(c.XAM("NetDll_closesocket", {0, sender}) == 0);
+      REQUIRE(c.XAM("NetDll_closesocket", {0, receiver}) == 0);
+      REQUIRE(c.XAM("NetDll_WSACleanup", {0}) == 0);
+      return;
+    }
     Nonblocking(c, receiver);
     const u32 address = c.Alloc(36);
     REQUIRE(c.XAM("NetDll_XNetGetTitleXnAddr", {0, address}) == 4);
@@ -549,6 +558,12 @@ REX_TEST_CASE("net: the offline title address reaches its low-port listener", "[
     CHECK(c.XAM("NetDll_closesocket", {0, receiver}) == 0);
     CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
   });
+  if (!listener_bound) {
+    if (bind_error == kWSAEADDRINUSE) {
+      SKIP("could not bind fixed UDP port " << kExpectedPort << " (WSA error " << bind_error << ')');
+    }
+    FAIL("could not bind fixed UDP port " << kExpectedPort << " (WSA error " << bind_error << ')');
+  }
 }
 
 namespace {
