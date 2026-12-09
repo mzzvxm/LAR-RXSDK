@@ -1,7 +1,7 @@
 # NOTE (2026-11-08): the GitHub workflow this was first written to copy (.github/workflows/prebuilt-sdk.yaml) was removed; nothing runs on
 # Actions. Where a comment says "the workflow", read: the job this step stands for. The pins here are the source of truth.
 # NOTE (2026-11-18, upstream rexglue-sdk v0.11.0): adapted to the v0.11 library and module set (about 20 DLLs: rexbase, rexppc, rexkernel,
-# rexxam, rexxbdm, rexapp and 12 provider modules, plus SDL3), the Vulkan SDK that v0.11 takes from the PC instead of from submodules, and
+# rexxam, rexxbdm, rexapp and 12 provider modules, plus SDL3), and
 # the options that v0.11 renamed or dropped. NOT RUN: nothing here has been built against v0.11 (see docs/prebuilt-sdk.md, CHECK).
 <#
 .SYNOPSIS
@@ -19,8 +19,7 @@
       1. checks its own pins against ../../.github/workflows/prebuilt-sdk.yaml
       2. the toolchain: llvm-mingw 20261202 (UCRT), CMake 4.4.4, Ninja 1.13.2. The copies in -Tools are used when
          their folder name and `--version` match the pins; otherwise the pinned file is downloaded and its SHA-256
-         checked, as the workflow does. Also the Vulkan SDK specified by -VulkanSdk: v0.11 compiles its Vulkan
-         driver against the SDK's headers and VMA (it has no Vulkan submodules any more), 1.4.313 or newer
+         checked, as the workflow does. The SDK's pinned submodules supply Vulkan headers and VMA.
       3. a clean checkout of the commit (a blobless clone of the repository, detached at the commit, with all
          submodules filled recursively, like actions/checkout with fetch-depth 0 and submodules: recursive)
       4. the two edits of the launcher's SDK step: FFmpeg's config.h and libmspack's symlink stand-ins
@@ -46,11 +45,7 @@
     Required unless -DownloadTools is set.
 
 .PARAMETER VulkanSdk
-    The LunarG Vulkan SDK folder (the one that holds Include\vulkan, Include\vma and Lib\vulkan-1.lib), 1.4.313 or
-    newer. Default: the VULKAN_SDK environment variable, else the newest C:\VulkanSDK\<version>. The SDK's CMake
-    (thirdparty/CMakeLists.txt) runs find_package(Vulkan 1.4.313 REQUIRED) and takes VMA from the same folder.
-    Only the headers end up in the build: nothing of the Vulkan SDK is installed or shipped (the loader, vulkan-1.dll,
-    is loaded at run time from the player's driver).
+    Retained for compatibility and ignored; the SDK uses its pinned Vulkan headers and VMA submodules.
 
 .PARAMETER Source
     Where the repository is cloned from. The default is the public repository, like the workflow. Do not point it
@@ -129,8 +124,6 @@ $AssetTemplate = 'lar-rxsdk-prebuilt-$env:SHORT-windows-x86_64-$toolchain.zip'  
 $SdkLibraries = @('rexbase', 'rexppc', 'rexkernel', 'rexxam', 'rexxbdm', 'rexapp')
 $SdkModules = @('rexfilesystem', 'rexapu', 'rexhid', 'rexui', 'rexgpu', 'rexui-sdl3', 'rexapu-sdl3', 'rexhid-sdl3',
                 'rexgpu-xenos-null', 'rexgpu-xenos-vulkan', 'rexgpu-xenos-d3d12', 'rexhid-xinput')
-# The Vulkan SDK that v0.11 needs (thirdparty/CMakeLists.txt REXGLUE_VULKAN_MIN_VERSION, the x86-64 value).
-$VulkanMinimum = [version]'1.4.313'
 
 $script:PhaseLines = New-Object 'System.Collections.Generic.List[string]'
 $script:PhaseName = ''
@@ -250,41 +243,6 @@ function New-SdkZip([string]$Folder, [string]$ZipPath) {
 # The pins above are the source of truth: the branch has no workflow (removed 2026-11-08, no GitHub Actions).
 function Assert-WorkflowAgrees {
     Write-Host 'Pins: the ones in this script.'
-}
-
-# The Vulkan SDK folder for the configure: the -VulkanSdk argument, else VULKAN_SDK, else the newest C:\VulkanSDK\<version>.
-# It must have what thirdparty/CMakeLists.txt asks for: Vulkan 1.4.313+ headers, VMA's header, and the loader's import library
-# (find_package(Vulkan) wants a library to exist; the build links only the headers).
-function Find-VulkanSdk([string]$Requested, [version]$Minimum) {
-    $candidates = @()
-    if ($Requested -ne '') { $candidates += $Requested }
-    elseif ($env:VULKAN_SDK) { $candidates += $env:VULKAN_SDK }
-    else {
-        $installed = @(Get-ChildItem -LiteralPath 'C:\VulkanSDK' -Directory -ErrorAction SilentlyContinue | Sort-Object { try { [version]$_.Name } catch { [version]'0.0' } } -Descending)
-        foreach ($sdkFolder in $installed) { $candidates += $sdkFolder.FullName }
-    }
-    foreach ($candidate in $candidates) {
-        $root = $candidate.TrimEnd('\')
-        $coreHeader = "$root\Include\vulkan\vulkan_core.h"
-        $vmaHeader = "$root\Include\vma\vk_mem_alloc.h"
-        $loaderLib = "$root\Lib\vulkan-1.lib"
-        $missing = @($coreHeader, $vmaHeader, $loaderLib | Where-Object { -not (Test-Path -LiteralPath $_) })
-        if ($missing.Count -gt 0) {
-            if ($Requested -ne '') { throw "The Vulkan SDK folder $root is missing: $($missing -join ', ')" }
-            continue
-        }
-        $headerText = [IO.File]::ReadAllText($coreHeader)
-        $patchMatch = [regex]::Match($headerText, '#define\s+VK_HEADER_VERSION\s+(\d+)')
-        $completeMatch = [regex]::Match($headerText, 'VK_HEADER_VERSION_COMPLETE\s+VK_MAKE_API_VERSION\(\s*\d+\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*VK_HEADER_VERSION\s*\)')
-        if (-not $patchMatch.Success -or -not $completeMatch.Success) { throw "Could not read the Vulkan header version from $coreHeader." }
-        $found = [version]('{0}.{1}.{2}' -f $completeMatch.Groups[1].Value, $completeMatch.Groups[2].Value, $patchMatch.Groups[1].Value)
-        if ($found -lt $Minimum) {
-            if ($Requested -ne '') { throw "The Vulkan SDK at $root has headers $found; v0.11 needs $Minimum or newer." }
-            continue
-        }
-        return [pscustomobject]@{ Root = $root; Include = "$root\Include"; Library = $loaderLib; Version = $found }
-    }
-    throw "No Vulkan SDK $Minimum or newer with Include\vulkan, Include\vma and Lib\vulkan-1.lib was found (use -VulkanSdk <folder>, or set VULKAN_SDK; the LunarG installer puts it in C:\VulkanSDK\<version>)."
 }
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -407,9 +365,7 @@ try {
     }
     Write-Host ('git: ' + $git + '  ' + (Get-VersionLine $git '--version'))
 
-    # v0.11 has no Vulkan submodules: the Vulkan driver is compiled against the Vulkan SDK on the build PC.
-    $vulkan = Find-VulkanSdk $VulkanSdk $VulkanMinimum
-    Write-Host ('Vulkan SDK: {0}  (headers {1})' -f $vulkan.Root, $vulkan.Version)
+    Write-Host 'Vulkan headers and VMA are supplied by the pinned SDK submodules.'
 
     # -------------------------------------------------------------------------------------------------------
     # The workflow's "Allow long paths" + actions/checkout (fetch-depth 0, fetch-tags, submodules: recursive).
@@ -563,9 +519,6 @@ try {
     $cxx = Fwd "$mingwRoot\bin\clang++.exe"
     $rc = Fwd "$mingwRoot\bin\x86_64-w64-mingw32-windres.exe"
     $prefix = Fwd $InstallDir
-    $vulkanInclude = Fwd $vulkan.Include
-    $vulkanLibrary = Fwd $vulkan.Library
-    $env:VULKAN_SDK = $vulkan.Root
 
     Push-Location $SrcDir
     try {
@@ -579,8 +532,6 @@ try {
             '-DREXGLUE_ENABLE_TRACY=OFF',
             '-DREXGLUE_BUILD_TESTS=OFF',
             '-DREXGLUE_REGISTER_PACKAGE=OFF',
-            "-DVulkan_INCLUDE_DIR=$vulkanInclude",
-            "-DVulkan_LIBRARY=$vulkanLibrary",
             "-DCMAKE_C_COMPILER=$cc",
             "-DCMAKE_CXX_COMPILER=$cxx",
             "-DCMAKE_RC_COMPILER=$rc",

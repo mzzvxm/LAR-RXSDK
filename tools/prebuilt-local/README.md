@@ -4,6 +4,8 @@ The current recipes use LLVM 23.1.7: llvm-mingw 20261202 on Windows and Linux ki
 hosts and record both compiler version lines and SHA-256 hashes of the packaged runtime files in
 `lar-sdk-bundle.json`. Kit 6 uses its own install folder; existing kit 5 and LLVM 20 package assets are retained.
 The descriptions of the former LLVM 20 pins below are historical. A new SDK commit produces a distinct release.
+Vulkan headers and VMA now come from the SDK's pinned submodules, so these Windows and Linux builds do not require
+an external Vulkan SDK.
 
 These scripts build the SDK for the LARecomp launcher on a PC and upload it as the release `sdk-<first 12 digits of
 the commit>`, which the launcher's setup downloads. They are the only way it is built: the branch has no GitHub Actions

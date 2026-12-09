@@ -2,7 +2,7 @@
 # NOTE (2026-11-08): the GitHub workflow this was first written to copy (.github/workflows/prebuilt-sdk.yaml) was removed; nothing runs on
 # Actions. Where a comment says "the workflow", read: the job this step stands for. The pins here are the source of truth.
 # NOTE (2026-11-18, upstream rexglue-sdk v0.11.0): adapted to the v0.11 library and module set (about 18 shared libraries), to the
-# Vulkan headers and VMA that v0.11 takes from the PC instead of from submodules (VULKAN_INCLUDE_DIR below), to SDL being a shared
+# pinned Vulkan headers and VMA submodules, to SDL being a shared
 # library there, and to the options v0.11 renamed or dropped. NOT RUN: nothing here has been built against v0.11 (see
 # docs/prebuilt-sdk.md, CHECK). This script builds with the kit's libc++ and the system's GCC unwinder.
 # build-linux.sh <commit> <outdir>
@@ -38,12 +38,6 @@
 #                      partial clone, which cannot serve its missing files)
 #   SUBMODULE_DONOR    a checkout of the SDK with its submodules (git folders under .git/modules) whose objects are
 #                      borrowed so that the submodules are not downloaded again. Empty by default (no donor).
-#   VULKAN_INCLUDE_DIR the folder that holds vulkan/vulkan_core.h (1.4.313 or newer, v0.11's minimum) and vma/vk_mem_alloc.h: a Vulkan
-#                      SDK's include folder. Default: the newest /mnt/c/VulkanSDK/<version>/Include of the Windows PC (the headers do
-#                      not depend on the platform), else ${KIT}/vulkan-include. The kit's own sysroot is Ubuntu 22.04's (Vulkan 1.3.204
-#                      headers), too old for v0.11. Only headers are used by the build.
-#   VULKAN_LIBRARY     optional: a libvulkan.so for CMake's find_package(Vulkan), which wants one to exist although nothing links it
-#                      (the build uses Vulkan::Headers only). Default: the one in the kit's sysroot, if it has it.
 #   JOBS               compiler jobs (cmake --parallel); default Ninja's own choice. The WSL VM has half the PC's RAM
 #                      by default: if the build runs out of memory, set a lower number.
 #   CLEAN=1            delete the work folder of this commit first (without it a finished checkout is reused)
@@ -99,8 +93,6 @@ SUBMODULE_DONOR=${SUBMODULE_DONOR-}
 CLEAN=${CLEAN:-0}
 SKIP_START_CHECK=${SKIP_START_CHECK:-0}
 JOBS=${JOBS:-}
-VULKAN_INCLUDE_DIR=${VULKAN_INCLUDE_DIR-}
-VULKAN_LIBRARY=${VULKAN_LIBRARY-}
 
 err() { echo "error: $*" >&2; }
 die() { err "$*"; exit 1; }
@@ -378,36 +370,6 @@ if [ -n "${JOBS}" ]; then jobs_args=(--parallel "${JOBS}"); fi
 # workflow's runner (ubuntu-22.04) runs it fine, so nothing is passed there. When it does not run, the host's own scanner
 # (Ubuntu package libwayland-bin) generates SDL's protocol sources instead: its output compiles against the kit's wayland 1.20
 # headers. Neither runs: stop here, an SDK without the Wayland driver must not be built (the checks of step 6 would stop it too).
-# Vulkan headers: v0.11 compiles its Vulkan driver against the Vulkan SDK's headers and VMA (thirdparty/CMakeLists.txt:
-# find_package(Vulkan 1.4.313 REQUIRED), VMA from the same include folder). It has no Vulkan submodules any more, and the kit's sysroot
-# is Ubuntu 22.04's, whose Vulkan headers are 1.3.204. The headers are the same on every platform, so a Windows Vulkan SDK's Include
-# folder does. Nothing of them is installed or shipped.
-echo "--- Vulkan headers"
-if [ -z "${VULKAN_INCLUDE_DIR}" ]; then
-  newest=$(ls -d /mnt/c/VulkanSDK/*/Include 2> /dev/null | sort -V | tail -n 1 || true)
-  if [ -n "${newest}" ]; then
-    VULKAN_INCLUDE_DIR=${newest}
-  elif [ -d "${KIT}/vulkan-include" ]; then
-    VULKAN_INCLUDE_DIR=${KIT}/vulkan-include
-  fi
-fi
-[ -n "${VULKAN_INCLUDE_DIR}" ] || die "no Vulkan headers: set VULKAN_INCLUDE_DIR to a folder with vulkan/vulkan_core.h (1.4.313 or newer) and vma/vk_mem_alloc.h (a Vulkan SDK's include folder)."
-[ -f "${VULKAN_INCLUDE_DIR}/vulkan/vulkan_core.h" ] || die "${VULKAN_INCLUDE_DIR}/vulkan/vulkan_core.h is missing."
-[ -f "${VULKAN_INCLUDE_DIR}/vma/vk_mem_alloc.h" ] || die "${VULKAN_INCLUDE_DIR}/vma/vk_mem_alloc.h is missing (VMA is part of the Vulkan SDK's include folder)."
-vk_patch=$(sed -n 's/^#define VK_HEADER_VERSION \([0-9][0-9]*\)[[:space:]]*$/\1/p' "${VULKAN_INCLUDE_DIR}/vulkan/vulkan_core.h" | head -n 1)
-vk_minor=$(sed -n 's/.*VK_HEADER_VERSION_COMPLETE VK_MAKE_API_VERSION(0, *\([0-9][0-9]*\), *\([0-9][0-9]*\), *VK_HEADER_VERSION).*/\1.\2/p' "${VULKAN_INCLUDE_DIR}/vulkan/vulkan_core.h" | head -n 1)
-[ -n "${vk_patch}" ] && [ -n "${vk_minor}" ] || die "could not read the Vulkan header version from ${VULKAN_INCLUDE_DIR}/vulkan/vulkan_core.h."
-vk_version="${vk_minor}.${vk_patch}"
-[ "$(printf '%s\n' "${vk_version}" "1.4.313" | sort -V | head -n 1)" = "1.4.313" ] || die "the Vulkan headers in ${VULKAN_INCLUDE_DIR} are ${vk_version}; v0.11 needs 1.4.313 or newer."
-echo "Vulkan headers: ${VULKAN_INCLUDE_DIR} (${vk_version})"
-# CHECK: find_package(Vulkan REQUIRED) fails when it finds no libvulkan. The sysroot may or may not have libvulkan-dev; when it has
-# none and VULKAN_LIBRARY is not set, the configure says so and VULKAN_LIBRARY (any libvulkan.so, it is not linked) fixes it.
-vk_args=(-DVulkan_INCLUDE_DIR="${VULKAN_INCLUDE_DIR}")
-if [ -n "${VULKAN_LIBRARY}" ]; then
-  [ -f "${VULKAN_LIBRARY}" ] || die "VULKAN_LIBRARY ${VULKAN_LIBRARY} is not a file."
-  vk_args+=(-DVulkan_LIBRARY="${VULKAN_LIBRARY}")
-fi
-
 echo "--- wayland-scanner"
 wl_args=()
 kit_scanner="${KIT}/sysroot/hostbin/wayland-scanner"
@@ -440,7 +402,6 @@ cmake --preset linux-amd64 \
   -DREXGLUE_ENABLE_TRACY=OFF \
   -DREXGLUE_BUILD_TESTS=OFF \
   -DREXGLUE_REGISTER_PACKAGE=OFF \
-  "${vk_args[@]}" \
   -DCMAKE_EXPORT_NO_PACKAGE_REGISTRY=ON \
   -DCMAKE_C_COMPILER="${KIT}/llvm/bin/clang" \
   -DCMAKE_CXX_COMPILER="${KIT}/llvm/bin/clang++" \
