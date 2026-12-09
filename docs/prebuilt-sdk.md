@@ -15,7 +15,7 @@ lint, build and nightly workflows with them; they stay on `main`). The scripts a
 
 **Status (2026-11-18): the scripts were adapted to upstream rexglue-sdk v0.11.0 without a build.** v0.11 is a different
 SDK shape: about 19 shared libraries instead of `rexruntime` and `rexgpu-xenos` (listed below), Vulkan headers and VMA taken from
-a Vulkan SDK on the build PC (no Vulkan submodules), `REXGLUE_USE_VULKAN` gone, SDL3 as a shared library. The launcher
+pinned submodules, `REXGLUE_USE_VULKAN` gone, SDL3 as a shared library. The launcher
 facts this page repeats (`SdkStep`, `LinuxBuild`, the required files) have to follow; they are listed at the end.
 
 ## When it is built
@@ -32,8 +32,8 @@ files.
 | Built on | a Windows PC | Linux (WSL is fine): the kit's sysroot sets the glibc floor, not the machine |
 | Toolchain | llvm-mingw 20250709 (UCRT, x86-64): Clang 20, lld, libc++, mingw-w64 | the launcher's Linux build kit, revision 5: LLVM 20.1.8 + libc++, an Ubuntu 22.04 sysroot (glibc 2.35) |
 | Tools | CMake 4.4.4, Ninja 1.13.2 | the same |
-| Configure | `cmake --preset win-amd64`, Tracy off, tests off, no package registry write, the Vulkan SDK's headers (`Vulkan_INCLUDE_DIR`, `Vulkan_LIBRARY`), Release | `cmake --preset linux-amd64`, the same options, `CMAKE_SYSROOT` and the LLVM `ar` family, Vulkan headers from `VULKAN_INCLUDE_DIR` |
-| Vulkan | a Vulkan SDK 1.4.313 or newer on the build PC (`Include\vulkan`, `Include\vma`, `Lib\vulkan-1.lib`); headers only, nothing is shipped | the same headers (a Windows Vulkan SDK's `Include` folder is fine); the kit's sysroot has 1.3.204, too old |
+| Configure | `cmake --preset win-amd64`, Tracy off, tests off, no package registry write, Release | `cmake --preset linux-amd64`, the same options, `CMAKE_SYSROOT` and the LLVM `ar` family |
+| Vulkan | pinned Vulkan-Headers and VulkanMemoryAllocator submodules | the same pinned submodules |
 | Archive | `.zip` | `.tar.br` |
 | Toolchain label | `llvm-mingw-20250709` | `linux-kit-5` |
 
@@ -183,8 +183,8 @@ The scripts in `tools/prebuilt-local` repeat these launcher facts; change them t
 - the files the launcher requires (`SdkStep.WindowsFiles`, `LinuxBuild.SdkRequiredFiles`) and the bundle file name
   (`lar-sdk-bundle.json`);
 - the release tag (`sdk-<12 digits>`) and the json name (`sdk-prebuilt-<12 digits>.json`), which the launcher looks for.
-- v0.11 only: the launcher's own SDK build (when no prebuilt SDK is found) has to give CMake the Vulkan headers 1.4.313+ and VMA
-  (`Vulkan_INCLUDE_DIR`, plus a `Vulkan_LIBRARY` file that exists although nothing links it), drop `REXGLUE_USE_VULKAN`, and pass
+- v0.11 only: the launcher's own SDK build (when no prebuilt SDK is found) needs the pinned Vulkan headers and VMA submodules,
+  drops `REXGLUE_USE_VULKAN`, and passes
   `REXGLUE_BUILD_TESTS=OFF` and `REXGLUE_REGISTER_PACKAGE=OFF`; the recipe id (`sdk-recipe-1`) changes with that. The
   prebuilt SDK needs none of this on the player's PC.
 - v0.11 only: a program built against the SDK finds the SDK's libraries by `find_package(rexglue 0.11.0 CONFIG)`, which in turn

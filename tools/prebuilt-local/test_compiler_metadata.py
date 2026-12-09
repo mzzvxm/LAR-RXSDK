@@ -6,7 +6,6 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-
 spec = importlib.util.spec_from_file_location("compiler_metadata", Path(__file__).with_name("compiler_metadata.py"))
 metadata = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(metadata)
@@ -40,14 +39,17 @@ class CompilerMetadataTest(unittest.TestCase):
     def test_either_compiler_must_match(self):
         for versions in (("clang version 20.1.8", "clang version 23.1.7"),
                          ("clang version 23.1.7", "clang version 23.1.70")):
-            with self.subTest(versions=versions), patch.object(metadata, "version_line", side_effect=versions):
-                with self.assertRaises(ValueError):
-                    metadata.check_compilers("clang", "clang++")
+            with (self.subTest(versions=versions), patch.object(metadata, "version_line", side_effect=versions),
+                  self.assertRaises(ValueError)):
+                metadata.check_compilers("clang", "clang++")
 
     def test_missing_and_escaping_runtime_are_rejected(self):
         for path in ("bin/missing.dll", "../outside"):
             with self.subTest(path=path), tempfile.TemporaryDirectory() as temp:
-                bundle = Path(temp) / "lar-sdk-bundle.json"
+                root = Path(temp) / "install"
+                root.mkdir()
+                (Path(temp) / "outside").write_bytes(b"outside")
+                bundle = root / "lar-sdk-bundle.json"
                 bundle.write_text("{}")
                 with patch.object(metadata, "version_line", return_value="clang version 23.1.7"), self.assertRaises((ValueError, OSError)):
                     metadata.record(bundle, "clang", "clang++", [path])

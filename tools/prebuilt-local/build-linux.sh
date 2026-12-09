@@ -399,6 +399,8 @@ echo "--- Configure"
 cmake --preset linux-amd64 \
   -B "${BUILD}" \
   -DCMAKE_INSTALL_PREFIX="${SDK}" \
+  -DCMAKE_C_FLAGS="-march=x86-64-v2 \"-ffile-prefix-map=${SRC}=/src\" \"-ffile-prefix-map=${BUILD}=/build\"" \
+  -DCMAKE_CXX_FLAGS="-march=x86-64-v2 \"-ffile-prefix-map=${SRC}=/src\" \"-ffile-prefix-map=${BUILD}=/build\"" \
   -DREXGLUE_ENABLE_TRACY=OFF \
   -DREXGLUE_BUILD_TESTS=OFF \
   -DREXGLUE_REGISTER_PACKAGE=OFF \
@@ -426,6 +428,7 @@ echo "--- Install"
 rm -rf "${SDK}"   # no file of an earlier try may end up in the archive
 mkdir -p "${TMPROOT}/cmake-home"
 HOME="${TMPROOT}/cmake-home" cmake --install "${BUILD}" --config Release
+python3 -I "${SCRIPT_DIR}/package_paths.py" relocate "${SDK}"
 
 # libc++, libc++abi and libatomic next to the SDK's libraries (LinuxBuild.CxxRuntimeFiles, CopyCxxRuntime): real
 # files, the launcher's unpacker refuses links that leave the folder. libatomic.so.1 is there because libc++ needs it

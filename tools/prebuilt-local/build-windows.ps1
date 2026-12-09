@@ -18,8 +18,8 @@
     What it does, in order (each is the workflow step of the same meaning):
       1. checks its own pins against ../../.github/workflows/prebuilt-sdk.yaml
       2. the toolchain: llvm-mingw 20261202 (UCRT), CMake 4.4.4, Ninja 1.13.2. The copies in -Tools are used when
-         their folder name and `--version` match the pins; otherwise the pinned file is downloaded and its SHA-256
-         checked, as the workflow does. The SDK's pinned submodules supply Vulkan headers and VMA.
+         their folder name matches; otherwise the pinned file is downloaded and its SHA-256 checked. Both selected
+         compiler version lines are checked afterwards. The SDK's pinned submodules supply Vulkan headers and VMA.
       3. a clean checkout of the commit (a blobless clone of the repository, detached at the commit, with all
          submodules filled recursively, like actions/checkout with fetch-depth 0 and submodules: recursive)
       4. the two edits of the launcher's SDK step: FFmpeg's config.h and libmspack's symlink stand-ins
@@ -519,6 +519,9 @@ try {
     $cxx = Fwd "$mingwRoot\bin\clang++.exe"
     $rc = Fwd "$mingwRoot\bin\x86_64-w64-mingw32-windres.exe"
     $prefix = Fwd $InstallDir
+    $sourcePrefix = Fwd $SrcDir
+    $buildPrefix = Fwd $BuildDir
+    $pathFlags = "-march=x86-64-v2 `"-ffile-prefix-map=$sourcePrefix=/src`" `"-ffile-prefix-map=$buildPrefix=/build`""
 
     Push-Location $SrcDir
     try {
@@ -529,6 +532,8 @@ try {
             '--preset', 'win-amd64',
             '-B', $BuildDir,
             "-DCMAKE_INSTALL_PREFIX=$prefix",
+            "-DCMAKE_C_FLAGS=$pathFlags",
+            "-DCMAKE_CXX_FLAGS=$pathFlags",
             '-DREXGLUE_ENABLE_TRACY=OFF',
             '-DREXGLUE_BUILD_TESTS=OFF',
             '-DREXGLUE_REGISTER_PACKAGE=OFF',
@@ -555,6 +560,7 @@ try {
         if ([IO.File]::ReadAllText($installScript).Contains('COMMAND reg add')) { throw 'The install would write into the registry, and that could not be turned off.' }
         Remove-Tree $InstallDir   # no file of an earlier try may end up in the archive
         Invoke-Native -Exe $cmake -What 'cmake install' -Arguments @('--install', $BuildDir, '--config', 'Release')
+        Invoke-Native -Exe $python -What 'relocate pkg-config files' -Arguments @('-I', (Join-Path $PSScriptRoot 'package_paths.py'), 'relocate', $InstallDir)
 
         # The runtime of a program built with llvm-mingw, beside rexglue.exe and the DLLs.
         foreach ($dll in 'libc++.dll', 'libunwind.dll') {

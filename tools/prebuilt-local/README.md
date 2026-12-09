@@ -15,8 +15,8 @@ scripts are the source of truth.
 
 **These scripts are written for the SDK built on upstream rexglue-sdk v0.11.0 (2026-11-18) and have not been run against it.**
 What changed from the v0.10 scripts: the install is about 19 DLLs (6 linked libraries, 12 provider modules, SDL3) instead of
-`rexruntime.dll` and `rexgpu-xenos.dll`; the Vulkan headers and VMA come from a Vulkan SDK on the build PC (1.4.313 or newer;
-there are no Vulkan submodules any more); `REXGLUE_USE_VULKAN` is gone and the options are `REXGLUE_ENABLE_TRACY=OFF`,
+`rexruntime.dll` and `rexgpu-xenos.dll`; the Vulkan headers and VMA come from pinned submodules;
+`REXGLUE_USE_VULKAN` is gone and the options are `REXGLUE_ENABLE_TRACY=OFF`,
 `REXGLUE_BUILD_TESTS=OFF` and `REXGLUE_REGISTER_PACKAGE=OFF`; SDL3 is a shared library. The CHECK list at the end says what
 is open.
 
@@ -27,7 +27,7 @@ repeats from the launcher (`tools.json`, `tools-linux.json`, `SdkStep`, `LinuxBu
 
 | File | What it does | Runs on |
 |---|---|---|
-| `build-windows.ps1 -Commit <sha> -Out <dir> [-VulkanSdk <dir>]` with either `-Tools <dir>` or `-DownloadTools` | the workflow's `windows` job: llvm-mingw build, `.zip`, `.sha256` | Windows PowerShell 5.1 |
+| `build-windows.ps1 -Commit <sha> -Out <dir>` with either `-Tools <dir>` or `-DownloadTools` | the workflow's `windows` job: llvm-mingw build, `.zip`, `.sha256` | Windows PowerShell 5.1 |
 | `build-linux.sh <sha> <outdir>` | the workflow's `linux` job: the launcher's kit, `.tar.br`, `.sha256` | Linux or WSL |
 | `manifest.py <sha> <outdir>` | the workflow's `manifest` job: `sdk-prebuilt-<12>.json` | Python 3, either side |
 | `upload.ps1 -Commit <sha> -Out <dir> [-DryRun]` | makes the release if needed, uploads the files, the json last | Windows, needs `gh` signed in |
@@ -46,11 +46,9 @@ GitHub, and the release's tag is made on it. Use one short `<out folder>` for ev
      -Commit '<40 digits>' -Out '<out folder>' -Tools '<tools folder>'
    ```
 
-   `-Tools <tools folder>` uses local copies whose folder names and versions match the pins, with downloads as a fallback.
+   `-Tools <tools folder>` selects local copies by folder name, with downloads as a fallback; the compiler versions are checked afterwards.
    `-DownloadTools` skips the local lookup and uses the pinned toolchain under `<out folder>\tools-dl`.
-   `-VulkanSdk` defaults to `VULKAN_SDK`, else the newest `C:\VulkanSDK\<version>`. It needs
-   `Include\vulkan`, `Include\vma`, `Lib\vulkan-1.lib` and headers 1.4.313 or newer. Only the headers are used, nothing of it is
-   shipped. `-Clean` starts from nothing, `-Jobs N` limits the compilers, `-SubmoduleDonor ''` stops it borrowing the submodule
+   `-Clean` starts from nothing, `-Jobs N` limits the compilers, `-SubmoduleDonor ''` stops it borrowing the submodule
    objects. This is also the default. Pass `-SubmoduleDonor '<donor checkout>'` to borrow objects from a local SDK checkout.
    Any submodule objects absent from the donor are downloaded.
 
@@ -63,8 +61,7 @@ GitHub, and the release's tag is made on it. Use one short `<out folder>` for ev
    The kit pieces (LLVM, sysroot, CMake, Ninja) are taken from `~/kit/out` when their SHA-256 and size are the pinned ones
    (they are, as of 2026-11-08, so nothing is downloaded and the not yet public `linux-kit-5` release is not needed for
    this), else downloaded from the pinned URLs. Settings are environment variables, listed at the top of the script
-   (`JOBS`, `KIT`, `WORK_BASE`, `CLEAN=1`, `VULKAN_INCLUDE_DIR`, `VULKAN_LIBRARY`). The Vulkan headers default to the newest
-   `/mnt/c/VulkanSDK/<version>/Include` of the Windows PC: the kit's own sysroot has Vulkan 1.3.204 headers, too old for v0.11.
+   (`JOBS`, `KIT`, `WORK_BASE`, `CLEAN=1`). Vulkan headers and VMA are supplied by the pinned submodules.
 
 3. **The json**, from either side:
 
@@ -144,8 +141,7 @@ The WSL VM gets half of the PC's RAM by default; if the Linux build runs out of 
   agrees with the shared `libc++.dll` (blocks that libc++.dll allocates itself, freed by the replaced `delete`).
 - Linux: upstream builds with libstdc++ 13; the kit builds with libc++ (revision 5). Whether v0.11 compiles and runs with the kit is
   not known. A libstdc++ 13 kit (with `-DREXGLUE_GCC_INSTALL_DIR`) would be revision 6, and the launcher's pins move with it.
-- Both: that the launcher can provide the Vulkan headers and VMA when it builds the SDK on a player's PC (a prebuilt SDK needs
-  none): see `docs/prebuilt-sdk.md`.
+- Both: the pinned Vulkan headers and VMA submodules must be available when building the SDK.
 
 - Windows: that `rexglue.exe --version` starts with only Windows' folders on `PATH` (the workflow has the same check and
   the same doubt), and that a blobless clone plus `--filter` checkout fetches what the build needs (the launcher clones
