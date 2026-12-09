@@ -14,6 +14,7 @@ class PackagePathsTest(unittest.TestCase):
             pc.write_text("prefix=D:/old/install\nlibdir=${prefix}/lib\n", encoding="utf-8")
             relocate(root)
             self.assertEqual(pc.read_text(), "prefix=${pcfiledir}/../..\nlibdir=${prefix}/lib\n")
+            (root / "notice").write_text("https://example.org/license\n", encoding="utf-8")
             check(root, [])
 
     def test_absolute_and_build_paths_are_detected_in_binary_and_text(self):

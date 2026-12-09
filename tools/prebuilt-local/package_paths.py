@@ -6,7 +6,7 @@ import os
 import re
 from pathlib import Path
 
-ABSOLUTE = re.compile(rb"(?i)(?:[a-z]:[/\\]|/home/)[^\x00\r\n\t\"<>|]{2,}")
+ABSOLUTE = re.compile(rb"(?i)(?<![a-z0-9])(?:[a-z]:[/\\]|/home/)[^\x00\r\n\t\"<>|]{2,}")
 
 
 def relocate(root):
@@ -20,6 +20,8 @@ def relocate(root):
 
 
 def check(root, build_paths):
+    if not root.is_dir():
+        raise ValueError(f"package directory does not exist: {root}")
     markers = [str(path).encode() for path in build_paths]
     violations = []
     for path in root.rglob("*"):
