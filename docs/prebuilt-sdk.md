@@ -1,5 +1,9 @@
 # Prebuilt SDKs for the LARecomp launcher
 
+The current package recipes use llvm-mingw 20261202 and Linux kit 6, both with LLVM 23.1.7. Their package labels
+and SDK commit differ from the LLVM 20 packages. The bundle records the C and C++ compiler versions and hashes of
+the included runtime files. The LLVM 20 descriptions and examples below describe the previous packages.
+
 The SDK of each new head of the `LARecomp` branch is built on a PC with the scripts in `tools/prebuilt-local` (Windows,
 and Linux in WSL or on a Linux PC) and published as release assets. The LARecomp launcher's setup downloads that file
 instead of compiling the SDK on the player's PC (the SDK is about half of the build time on a 16-thread PC, and much

@@ -4,8 +4,7 @@
 # NOTE (2026-11-18, upstream rexglue-sdk v0.11.0): adapted to the v0.11 library and module set (about 18 shared libraries), to the
 # Vulkan headers and VMA that v0.11 takes from the PC instead of from submodules (VULKAN_INCLUDE_DIR below), to SDL being a shared
 # library there, and to the options v0.11 renamed or dropped. NOT RUN: nothing here has been built against v0.11 (see
-# docs/prebuilt-sdk.md, CHECK). Upstream builds Linux with libstdc++ 13; this script still builds with the kit's libc++ (kit revision
-# 5), which is unverified for v0.11.
+# docs/prebuilt-sdk.md, CHECK). This script builds with the kit's libc++ and the system's GCC unwinder.
 # build-linux.sh <commit> <outdir>
 #
 # Builds the prebuilt Linux SDK of one commit locally, as the "linux" job of
@@ -17,7 +16,7 @@
 # checked against the workflow file at the start).
 #
 #   <commit>   the 40-digit hash (or a name the clone knows: a branch as origin/<name> or <name>)
-#   <outdir>   receives lar-rxsdk-prebuilt-<12>-linux-x86_64-linux-kit-5.tar.br, its .sha256 and fragment-linux.json.
+#   <outdir>   receives lar-rxsdk-prebuilt-<12>-linux-x86_64-linux-kit-6.tar.br, its .sha256 and fragment-linux.json.
 #              A Windows folder is fine (/mnt/c/...), and it can be the same folder build-windows.ps1 writes to.
 #
 # Needs in Linux or WSL: bash, git, curl, tar, unzip, brotli, python3, coreutils (no jq
@@ -26,8 +25,8 @@
 # working scanner SDL is built without its Wayland driver, and this script stops before it packs such an SDK (step 6).
 #
 # Environment (all optional):
-#   KIT                where the build kit is unpacked. Default /opt/larecomp-kit as in the workflow when this user
-#                      can make it (directly or with sudo -n), else $HOME/larecomp-kit (only the kit's own clang.cfg
+#   KIT                where the build kit is unpacked. Default /opt/larecomp-sdk-kit-6 when this user
+#                      can make it (directly or with sudo -n), else $HOME/larecomp-sdk-kit-6 (only the kit's own clang.cfg
 #                      and the rpath of the SDK's build-time libraries name this folder: nothing the launcher reads)
 #   WORK_BASE          where the checkout and the build go (default $HOME/prebuilt-sdk-work; keep it on the Linux
 #                      file system, a /mnt/c build is many times slower). Several GB.
@@ -76,10 +75,10 @@ CMAKE_URL=https://github.com/Kitware/CMake/releases/download/v4.4.4/cmake-4.4.4-
 CMAKE_SHA256=e5bb807f7728cb60cd8b27ebc97a2edb469b68655f21e844a600c3575b76f5bb
 NINJA_URL=https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-linux.zip
 NINJA_SHA256=5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6
-KIT_VERSION=5
-KIT_LLVM_URL=https://github.com/mzzvxm/LAR-RXSDK/releases/download/linux-kit-5/llvm-20.1.8-k5-linux-x86_64.tar.br
-KIT_LLVM_SHA256=633e3eb608a163ce28e0f81175a8ff21ca8ced5db1aed4f1a0413e68168d35df
-KIT_LLVM_SIZE=99417064
+KIT_VERSION=6
+KIT_LLVM_URL=https://github.com/mzzvxm/LAR-RXSDK/releases/download/linux-kit-6/llvm-23.1.7-k6-linux-x86_64.tar.br
+KIT_LLVM_SHA256=2004371701b11596a0be2bba2de072a0383baf4e542c3c70aa7dc3297ecd9260
+KIT_LLVM_SIZE=112796794
 KIT_SYSROOT_URL=https://github.com/mzzvxm/LAR-RXSDK/releases/download/linux-kit-5/sysroot-jammy-k5-linux-x86_64.tar.br
 KIT_SYSROOT_SHA256=d174b23dce1887cdc9f85d91523851791910ad016277dd9e440335afeb418a39
 KIT_SYSROOT_SIZE=44213084
@@ -142,11 +141,11 @@ echo "host: $(. /etc/os-release && echo "${PRETTY_NAME}"), $(nproc) processors, 
 # The kit's folder (see KIT above).
 kit_usable() { [ -d "$1" ] && [ -w "$1" ]; }
 if [ -z "${KIT:-}" ]; then
-  if kit_usable /opt/larecomp-kit      || { mkdir -p /opt/larecomp-kit 2> /dev/null && kit_usable /opt/larecomp-kit; }      || { sudo -n mkdir -p /opt/larecomp-kit 2> /dev/null && sudo -n chown "$(id -u):$(id -g)" /opt/larecomp-kit 2> /dev/null && kit_usable /opt/larecomp-kit; }; then
-    KIT=/opt/larecomp-kit
+  if kit_usable /opt/larecomp-sdk-kit-6      || { mkdir -p /opt/larecomp-sdk-kit-6 2> /dev/null && kit_usable /opt/larecomp-sdk-kit-6; }      || { sudo -n mkdir -p /opt/larecomp-sdk-kit-6 2> /dev/null && sudo -n chown "$(id -u):$(id -g)" /opt/larecomp-sdk-kit-6 2> /dev/null && kit_usable /opt/larecomp-sdk-kit-6; }; then
+    KIT=/opt/larecomp-sdk-kit-6
   else
-    KIT="${HOME}/larecomp-kit"
-    echo "note: /opt/larecomp-kit cannot be made without a password; the kit goes to ${KIT}."
+    KIT="${HOME}/larecomp-sdk-kit-6"
+    echo "note: /opt/larecomp-sdk-kit-6 cannot be made without a password; the kit goes to ${KIT}."
   fi
 fi
 mkdir -p "${KIT}"
@@ -357,6 +356,7 @@ phase "4/8 try the kit"
 # shellcheck disable=SC1091
 source "${KIT}/env.sh"
 export TMPDIR="${TMPROOT}"
+python3 -I "${SCRIPT_DIR}/compiler_metadata.py" --check "${KIT}/llvm/bin/clang" "${KIT}/llvm/bin/clang++"
 printf '#include <cstdio>\n#include <format>\nint main() { std::puts(std::format("kit-ok {}", 42).c_str()); return 0; }\n' > "${TMPROOT}/probe.cpp"
 clang++ -std=c++23 "${TMPROOT}/probe.cpp" -o "${TMPROOT}/probe"
 "${TMPROOT}/probe"
@@ -487,6 +487,8 @@ info = {"what": os.environ["WHAT"], "sdkCommit": os.environ["SDK_COMMIT"], "tool
 json.dump(info, sys.stdout, indent=2)
 sys.stdout.write("\n")
 ' > "${SDK}/lar-sdk-bundle.json"
+python3 -I "${SCRIPT_DIR}/compiler_metadata.py" "${SDK}/lar-sdk-bundle.json" \
+  "${KIT}/llvm/bin/clang" "${KIT}/llvm/bin/clang++" lib/libc++.so.1 lib/libc++abi.so.1 lib/libatomic.so.1
 cat "${SDK}/lar-sdk-bundle.json"
 
 # The files the launcher's SDK step requires with the kit (LinuxBuild.SdkRequiredFiles): since v0.11 the codegen tool, the shared

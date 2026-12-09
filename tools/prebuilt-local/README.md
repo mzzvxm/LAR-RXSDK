@@ -1,5 +1,10 @@
 # Prebuilt SDKs, built by hand
 
+The current recipes use LLVM 23.1.7: llvm-mingw 20261202 on Windows and Linux kit 6. They require Python 3 on both
+hosts and record both compiler version lines and SHA-256 hashes of the packaged runtime files in
+`lar-sdk-bundle.json`. Kit 6 uses its own install folder; existing kit 5 and LLVM 20 package assets are retained.
+The descriptions of the former LLVM 20 pins below are historical. A new SDK commit produces a distinct release.
+
 These scripts build the SDK for the LARecomp launcher on a PC and upload it as the release `sdk-<first 12 digits of
 the commit>`, which the launcher's setup downloads. They are the only way it is built: the branch has no GitHub Actions
 workflow (the `prebuilt-sdk.yaml` they were first written to copy was removed on 2026-11-08, so nothing runs on the

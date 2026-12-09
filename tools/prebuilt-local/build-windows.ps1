@@ -17,7 +17,7 @@
 
     What it does, in order (each is the workflow step of the same meaning):
       1. checks its own pins against ../../.github/workflows/prebuilt-sdk.yaml
-      2. the toolchain: llvm-mingw 20250709 (UCRT), CMake 4.4.4, Ninja 1.13.2. The copies in -Tools are used when
+      2. the toolchain: llvm-mingw 20261202 (UCRT), CMake 4.4.4, Ninja 1.13.2. The copies in -Tools are used when
          their folder name and `--version` match the pins; otherwise the pinned file is downloaded and its SHA-256
          checked, as the workflow does. Also the Vulkan SDK specified by -VulkanSdk: v0.11 compiles its Vulkan
          driver against the SDK's headers and VMA (it has no Vulkan submodules any more), 1.4.313 or newer
@@ -28,7 +28,7 @@
          into an echo), libc++.dll and libunwind.dll beside the binaries
       6. lar-sdk-bundle.json, the file check (the v0.11 libraries and modules), the check for DLLs that are not
          shipped, and rexglue.exe --version
-      7. lar-rxsdk-prebuilt-<12>-windows-x86_64-llvm-mingw-20250709.zip, its .sha256 and fragment-windows.json
+      7. lar-rxsdk-prebuilt-<12>-windows-x86_64-llvm-mingw-20261202.zip, its .sha256 and fragment-windows.json
 
     Everything is written under -Out: work\ (source, build, install; delete it when done, it is several GB),
     tools-dl\ (only when something had to be downloaded), logs\, and the result files in -Out itself.
@@ -42,7 +42,7 @@
     has paths near the 260 character limit.
 
 .PARAMETER Tools
-    The folder that holds llvm-mingw-20250709-ucrt-x86_64, cmake-4.4.4-windows-x86_64 and ninja-1.13.2.
+    The folder that holds llvm-mingw-20261202-ucrt-x86_64, cmake-4.4.4-windows-x86_64 and ninja-1.13.2.
     Required unless -DownloadTools is set.
 
 .PARAMETER VulkanSdk
@@ -103,9 +103,9 @@ if ([string]::IsNullOrWhiteSpace($Tools) -and -not $DownloadTools) {
 
 # ---- The workflow's pins (the "windows" job's env block). Keep in step with prebuilt-sdk.yaml. ----
 $Pins = [ordered]@{
-    LLVM_MINGW_VERSION = '20250709'
-    LLVM_MINGW_URL     = 'https://github.com/mstorsjo/llvm-mingw/releases/download/20250709/llvm-mingw-20250709-ucrt-x86_64.zip'
-    LLVM_MINGW_SHA256  = '82babcd6aae4dc3606e8e0471d816989c384b4bf86a139f184a8b4a1b2c2758d'
+    LLVM_MINGW_VERSION = '20261202'
+    LLVM_MINGW_URL     = 'https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-x86_64.zip'
+    LLVM_MINGW_SHA256  = '89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158'
     CMAKE_VERSION      = '4.4.4'
     CMAKE_URL          = 'https://github.com/Kitware/CMake/releases/download/v4.4.4/cmake-4.4.4-windows-x86_64.zip'
     CMAKE_SHA256       = 'bace36e94b31c68ab6fa295f26dfa11219e0701cf7c94b0284a7d1cb13dac536'
@@ -336,8 +336,7 @@ try {
 
     if (-not $DownloadTools) {
         $candidate = Join-Path $ToolsRoot $mingwName
-        # CHECK: llvm-mingw 20250709 reports "clang version 20.x" (LLVM 20.1.8); the folder name is the pin, the version line a sanity check.
-        if ((Test-AllFiles $candidate $mingwNeeded) -and ((Get-VersionLine "$candidate\bin\clang++.exe" '--version') -match '^clang version 20\.')) { $mingwRoot = $candidate }
+        if (Test-AllFiles $candidate $mingwNeeded) { $mingwRoot = $candidate }
         $candidate = Join-Path $ToolsRoot $cmakeName
         if ((Test-AllFiles $candidate @('bin\cmake.exe')) -and ((Get-VersionLine "$candidate\bin\cmake.exe" '--version') -eq "cmake version $CmakeVersion")) { $cmakeRoot = $candidate }
         foreach ($ninjaFolderName in @("ninja-$NinjaVersion", 'ninja')) {
@@ -384,6 +383,9 @@ try {
             "$cmakeRoot\bin\cmake.exe", "$ninjaRoot\ninja.exe")) {
         if (-not (Test-Path -LiteralPath $needed)) { throw "The toolchain is not as expected: $needed is missing." }
     }
+    $python = (Get-Command python.exe -ErrorAction Stop).Source
+    $metadataScript = Join-Path $PSScriptRoot 'compiler_metadata.py'
+    Invoke-Native -Exe $python -What 'LLVM compiler version check' -Arguments @('-I', $metadataScript, '--check', "$mingwRoot\bin\clang.exe", "$mingwRoot\bin\clang++.exe")
     Write-Host "llvm-mingw: $mingwRoot"
     Write-Host "CMake:      $cmakeRoot"
     Write-Host "Ninja:      $ninjaRoot"
@@ -620,6 +622,7 @@ try {
         options   = $BundleOptions
     }
     [IO.File]::WriteAllText("$InstallDir\lar-sdk-bundle.json", ($info | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+    Invoke-Native -Exe $python -What 'compiler and runtime metadata' -Arguments @('-I', $metadataScript, "$InstallDir\lar-sdk-bundle.json", "$mingwRoot\bin\clang.exe", "$mingwRoot\bin\clang++.exe", 'bin/libc++.dll', 'bin/libunwind.dll')
 
     # The files the launcher's SDK step requires (SdkStep.WindowsFiles): since v0.11 the SDK is the codegen tool, 6 linked libraries
     # (a DLL and an import library each), 12 provider modules (a DLL each; the runtime loads them by name), the package files and
