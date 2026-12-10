@@ -65,6 +65,7 @@ ExitCode ExitCodeOf(rex::kernel::TitleExitReason reason) {
   switch (reason) {
     case rex::kernel::TitleExitReason::kNormalExit:
     case rex::kernel::TitleExitReason::kHardExit:
+    case rex::kernel::TitleExitReason::kRelaunch:
       return ExitCode::kSuccess;
     case rex::kernel::TitleExitReason::kTitleDataError:
     case rex::kernel::TitleExitReason::kBugCheck:
