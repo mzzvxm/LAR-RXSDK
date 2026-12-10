@@ -497,7 +497,10 @@ std::string FunctionNode::EmitCpp(const EmitContext& ctx) const {
                 EmitPrint(out, "PPCXERRegister& xer");
                 break;
               case 'r':
-                EmitPrint(out, "PPCRegister& {}", reg);
+                if (reg == "r1")
+                  EmitPrint(out, "const PPCRegister& {}", reg);
+                else
+                  EmitPrint(out, "PPCRegister& {}", reg);
                 break;
               case 'f':
                 if (reg == "fpscr")

@@ -19,6 +19,11 @@
 
 namespace detail = rex::ppc::detail;
 
+REX_MIDASM_HOOK(MidAsmStackConst, (const PPCRegister& stack)) { (void)stack; }
+REX_MIDASM_AT(MidAsmStackConst, 0x82000010, before, r1);
+REX_MIDASM_HOOK(MidAsmStackValue, (PPCRegister stack)) { (void)stack; }
+REX_MIDASM_AT(MidAsmStackValue, 0x82000014, before, r1);
+
 REX_MIDASM_HOOK(MidAsmTestScale, (PPCRegister & step)) {
   step.f64 *= 2.0;
 }
@@ -141,9 +146,12 @@ REX_TEST_CASE("midasm: the descriptor of a body holds its type and parameters", 
 REX_TEST_CASE("midasm: a parameter type no register fills is invalid", "[ppc][midasm]") {
   STATIC_REQUIRE(detail::ClassifyMidAsmParam<i32>() == detail::MidAsmParam::kInvalid);
   STATIC_REQUIRE(detail::ClassifyMidAsmParam<f32>() == detail::MidAsmParam::kInvalid);
-  STATIC_REQUIRE(detail::ClassifyMidAsmParam<PPCRegister>() == detail::MidAsmParam::kInvalid);
+  STATIC_REQUIRE(detail::ClassifyMidAsmParam<PPCRegister>() == detail::MidAsmParam::kRegisterRead);
   STATIC_REQUIRE(detail::ClassifyMidAsmParam<const PPCRegister&>() ==
-                 detail::MidAsmParam::kInvalid);
+                 detail::MidAsmParam::kRegisterRead);
+  STATIC_REQUIRE(!std::is_invocable_v<void (*)(PPCRegister&), const PPCRegister&>);
+  STATIC_REQUIRE(std::is_invocable_v<void (*)(const PPCRegister&), const PPCRegister&>);
+  STATIC_REQUIRE(std::is_invocable_v<void (*)(PPCRegister), const PPCRegister&>);
   STATIC_REQUIRE(detail::ClassifyMidAsmParam<u32&>() == detail::MidAsmParam::kInvalid);
   STATIC_REQUIRE(detail::ClassifyMidAsmParam<PPCRegister&>() == detail::MidAsmParam::kRegister);
 }
@@ -163,7 +171,7 @@ REX_TEST_CASE("midasm: the register parser accepts exactly the registers the con
   STATIC_REQUIRE(detail::ParseMidAsmRegister("r0") == Type::kGPR);
   STATIC_REQUIRE(detail::ParseMidAsmRegister("r31") == Type::kGPR);
   STATIC_REQUIRE(detail::ParseMidAsmRegister("r32") == Type::kInvalid);
-  STATIC_REQUIRE(detail::ParseMidAsmRegister("r1") == Type::kInvalid);
+  STATIC_REQUIRE(detail::ParseMidAsmRegister("r1") == Type::kStack);
   STATIC_REQUIRE(detail::ParseMidAsmRegister("r01") == Type::kInvalid);
   STATIC_REQUIRE(detail::ParseMidAsmRegister("f0") == Type::kFPR);
   STATIC_REQUIRE(detail::ParseMidAsmRegister("f31") == Type::kFPR);
@@ -232,7 +240,9 @@ REX_TEST_CASE("midasm: an attachment that does not fit its body is reported", "[
   STATIC_REQUIRE(detail::CheckMidAsmAt(kSkip, "before", "0x8200030E, r5, r31") ==
                  Result::kBadTarget);
   STATIC_REQUIRE(detail::CheckMidAsmAt(kSkip, "before", "0, r5, r31") == Result::kBadTarget);
-  STATIC_REQUIRE(detail::CheckMidAsmAt(kScale, "after", "r1") == Result::kBadRegister);
+  STATIC_REQUIRE(detail::CheckMidAsmAt(kScale, "after", "r1") == Result::kTypeMismatch);
+  constexpr detail::MidAsmBody read_stack{detail::MidAsmType::kHook, 1, {detail::MidAsmParam::kRegisterRead}};
+  STATIC_REQUIRE(detail::CheckMidAsmAt(read_stack, "after", "r1") == Result::kOk);
   STATIC_REQUIRE(detail::CheckMidAsmAt(kScale, "after", "lr") == Result::kBadRegister);
   STATIC_REQUIRE(detail::CheckMidAsmAt(kScale, "after", "f10, f11") == Result::kCountMismatch);
   STATIC_REQUIRE(detail::CheckMidAsmAt(kScale, "after", "") == Result::kCountMismatch);

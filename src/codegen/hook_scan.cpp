@@ -270,6 +270,7 @@ bool IsMappedPtrType(std::string_view type) {
 }
 
 midasm::MidAsmParam ClassifyType(std::string_view type) {
+  if (type == "const PPCRegister&") return midasm::MidAsmParam::kRegisterRead;
   if (type.ends_with('&') && type.starts_with("const ")) {
     return midasm::MidAsmParam::kInvalid;
   }
@@ -289,6 +290,7 @@ midasm::MidAsmParam ClassifyType(std::string_view type) {
       {"double", midasm::MidAsmParam::kF64},
       {"PPCVRegister", midasm::MidAsmParam::kVector},
       {"PPCRegister&", midasm::MidAsmParam::kRegister},
+      {"PPCRegister", midasm::MidAsmParam::kRegisterRead},
       {"PPCVRegister&", midasm::MidAsmParam::kVectorRef},
       {"PPCCRRegister&", midasm::MidAsmParam::kCR},
       {"PPCXERRegister&", midasm::MidAsmParam::kXER},
@@ -367,7 +369,7 @@ std::string DescribeResult(midasm::MidAsmAtResult result) {
     case midasm::MidAsmAtResult::kBadTarget:
       return "the target must be a nonzero multiple of 4";
     case midasm::MidAsmAtResult::kBadRegister:
-      return "a register must be r0 to r31 except r1, f0 to f31, v0 to v127, cr0 to cr7, ctr, xer, "
+      return "a register must be r0 to r31, f0 to f31, v0 to v127, cr0 to cr7, ctr, xer, "
              "fpscr, reserved or ctx";
     case midasm::MidAsmAtResult::kCountMismatch:
       return "the register count must equal the body parameter count";
@@ -444,7 +446,7 @@ std::optional<std::string> ReadBody(const fs::path& file, const Token& macro,
       parameter_type = "u64";
     } else if (type_of == midasm::MidAsmParam::kF64) {
       parameter_type = "f64";
-    } else {
+    } else if (parameter_type != "const PPCRegister&") {
       parameter_type = std::string(StripQualifiers(parameter_type));
     }
     body.descriptor.params[body.types.size()] = type_of;
@@ -578,6 +580,15 @@ Result<std::vector<SourceMidAsmHook>> ScanHookSources(std::span<const fs::path> 
     for (const std::string& argument : attachment.arguments) {
       arguments += arguments.empty() ? "" : ",";
       arguments += argument;
+    }
+    const size_t first_register = body->second.type == MidAsmType::kBranch ? 1 : 0;
+    for (size_t i = first_register; i < attachment.arguments.size(); ++i) {
+      const size_t parameter = i - first_register;
+      if (attachment.arguments[i] == "r1" && parameter < body->second.types.size() &&
+          body->second.types[parameter] == "PPCRegister&") {
+        return Fail(attachment.file, attachment.line,
+                    std::format("REX_MIDASM_AT {}: register r1 must be const PPCRegister& or passed by value; writes to r1 are lost", attachment.name));
+      }
     }
     const auto result =
         midasm::CheckMidAsmAt(body->second.descriptor, attachment.placement, arguments);

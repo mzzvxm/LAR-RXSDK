@@ -491,7 +491,8 @@ void BuilderContext::EmitMidAsmHook() {
   };
   if (takes_r1) {
     Println("\t{{");
-    Println("\tPPCRegister mid_asm_r1 = {};", r1);
+    Println("\t// A hook taking r1 must use const PPCRegister& or a value: writes to r1 are lost.");
+    Println("\tconst PPCRegister mid_asm_r1 = {};", r1);
   }
   Println("\t{}.u64 -= rex::ppc::kRedZone;", r1);
   Print("\t");

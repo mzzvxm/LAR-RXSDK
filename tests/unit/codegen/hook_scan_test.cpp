@@ -191,7 +191,7 @@ REX_MIDASM_AT(Jump, 2181038592, before, 0x8200'0210ul, r3);
 REX_TEST_CASE("hook_scan: a const reference parameter is refused", "[codegen][hook_scan]") {
   rex::test::TempFolder folder;
   Write(folder.path / "src" / "hooks.cpp",
-        "REX_MIDASM_HOOK(Constant, (const PPCRegister& value)) {}\n");
+        "REX_MIDASM_HOOK(Constant, (const PPCVRegister& value)) {}\n");
   CHECK_FALSE(Scan(folder));
 }
 

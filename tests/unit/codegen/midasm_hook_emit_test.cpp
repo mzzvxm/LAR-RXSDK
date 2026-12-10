@@ -122,7 +122,7 @@ REX_TEST_CASE("A mid function hook that jumps restores r1 before the jump",
 REX_TEST_CASE("A mid function hook that takes r1 gets the stack pointer from before the red zone skip",
               "[codegen][midasm][redzone]") {
   const auto body = GenerateWithHook("name = \"StackHook\"\nregisters = [\"r3\", \"r1\"]");
-  const auto copy = body.find("PPCRegister mid_asm_r1 = ctx.r1;");
+  const auto copy = body.find("const PPCRegister mid_asm_r1 = ctx.r1;");
   const auto skip = body.find(kSkip);
   const auto call = body.find("StackHook(");
   REQUIRE(copy != std::string::npos);
@@ -131,6 +131,7 @@ REX_TEST_CASE("A mid function hook that takes r1 gets the stack pointer from bef
   CHECK(copy < skip);
   CHECK(skip < call);
   CHECK(body.find("mid_asm_r1", call) < body.find(';', call));
+  CHECK(body.find("// A hook taking r1 must use const PPCRegister& or a value: writes to r1 are lost.") < copy);
 }
 
 REX_TEST_CASE("A mid function hook with a condition restores r1 on both exits",
@@ -185,6 +186,28 @@ std::string GenerateSourceTree(const rex::test::TempFolder& folder, std::string_
   INFO((result ? std::string() : result.error().message));
   REQUIRE(result);
   return rex::test::ReadGeneratedTree(folder.path / "generated" / "entry");
+}
+
+std::string Attach(std::string_view name, std::string_view placement, std::string_view tail);
+
+REX_TEST_CASE("Source hooks read r1 by const reference or value and reject a mutable reference",
+              "[codegen][midasm][hook_source]") {
+  for (const std::string_view type : {"const PPCRegister&", "PPCRegister"}) {
+    rex::test::TempFolder folder;
+    const auto tree = GenerateSourceTree(folder,
+        std::format("REX_MIDASM_HOOK(StackReader, ({} sp)) {{}}\n", type) +
+        Attach("StackReader", "before", "r1"));
+    CHECK(tree.contains(std::format("extern \"C\" void StackReader({});", type)));
+    CHECK(tree.contains("const PPCRegister mid_asm_r1 = ctx.r1;"));
+    CHECK(tree.contains("StackReader(mid_asm_r1);"));
+  }
+  rex::test::TempFolder folder;
+  const auto result = RunWithSource(folder,
+      "REX_MIDASM_HOOK(BadStack, (PPCRegister& sp)) {}\n" + Attach("BadStack", "before", "r1"));
+  REQUIRE_FALSE(result);
+  CHECK(result.error().message.contains("BadStack"));
+  CHECK(result.error().message.contains("r1"));
+  CHECK(result.error().message.contains("writes to r1 are lost"));
 }
 
 std::string FunctionBody(const std::string& tree) {
@@ -358,14 +381,14 @@ REX_TEST_CASE("A TOML hook keeps its C++ prototype and its call",
   const rex::test::PDataEntry pdata[] = {{Address(0), 5}};
   const std::string manifest = std::format(
       "[[entrypoint.midasm_hook]]\naddress = 0x{:X}\nname = \"TOMLKept\"\n"
-      "registers = [\"r5\", \"f1\", \"v2\"]\n",
+      "registers = [\"r5\", \"f1\", \"v2\", \"r1\"]\n",
       Address(kHookIndex));
   const auto result =
       rex::test::GenerateFromImage(folder, rex::test::BuildCodeImage(words, pdata), manifest);
   REQUIRE(result);
   const auto tree = rex::test::ReadGeneratedTree(folder.path / "generated" / "entry");
-  CHECK(tree.contains("extern void TOMLKept(PPCRegister& r5, PPCRegister& f1, PPCVRegister& v2);"));
-  CHECK(FunctionBody(tree).contains("TOMLKept(ctx.r5, ctx.f1, ctx.v2);"));
+  CHECK(tree.contains("extern void TOMLKept(PPCRegister& r5, PPCRegister& f1, PPCVRegister& v2, const PPCRegister& r1);"));
+  CHECK(FunctionBody(tree).contains("TOMLKept(ctx.r5, ctx.f1, ctx.v2, mid_asm_r1);"));
   CHECK_FALSE(tree.contains("extern \"C\" void TOMLKept"));
 }
 

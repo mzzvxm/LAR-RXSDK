@@ -665,8 +665,8 @@ set_tests_properties(
 set(_midasm_fail_cases
     "type_mismatch|register type does not fit its parameter"
     "pointer_float_register|register type does not fit its parameter"
-    "unknown_register|register must be r0 to r31 except r1"
-    "stack_pointer|register must be r0 to r31 except r1"
+    "unknown_register|register must be r0 to r31"
+    "stack_pointer|register type does not fit its parameter"
     "count_mismatch|register count must equal the body parameters"
     "hook_target|takes a target only for a branch body"
     "branch_without_target|needs the target of a branch body first"

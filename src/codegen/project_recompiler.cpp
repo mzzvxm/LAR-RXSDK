@@ -58,7 +58,8 @@ constexpr u32 kEmitterRevision = 6;
  * helper is found and named (3). A counter of its own, so a bump of upstream's merges cleanly. Bump
  * it in any commit of this branch that changes what is emitted for unchanged inputs.
  */
-constexpr u32 kLarecompEmitterRevision = 3;
+constexpr u32 kLarecompEmitterRevision = 4;
+
 std::string GuestRelativePath(std::string path) {
   std::replace(path.begin(), path.end(), '/', '\\');
   return path;

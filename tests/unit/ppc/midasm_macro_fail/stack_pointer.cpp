@@ -10,7 +10,7 @@
 
 #include <rex/ppc/midasm.h>
 
-REX_MIDASM_HOOK(StackBody, (u32 value)) {
+REX_MIDASM_HOOK(StackBody, (PPCRegister& value)) {
   (void)value;
 }
 REX_MIDASM_AT(StackBody, 0x82000100, after, r1);

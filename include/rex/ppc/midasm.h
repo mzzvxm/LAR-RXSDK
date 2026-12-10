@@ -499,6 +499,7 @@ enum class MidAsmParam : u8 {
   kPointer,       /**< A pointer to an object, the guest address in an integer register. */
   kMappedPointer, /**< MappedPtr by value, the guest address in an integer register. */
   kRegister,
+  kRegisterRead,
   kCR,
   kXER,
   kFPSCR,
@@ -506,7 +507,8 @@ enum class MidAsmParam : u8 {
 };
 
 enum class MidAsmRegisterType : u8 {
-  kInvalid, /**< Not a register token, or r1. */
+  kInvalid, /**< Not a register token. */
+  kStack,   /**< r1, which is read-only in a hook. */
   kGPR,     /**< r0 to r31 except r1. */
   kFPR,     /**< f0 to f31. */
   kVR,      /**< v0 to v127. */
@@ -524,7 +526,7 @@ enum class MidAsmAtResult : u8 {
   kUnexpectedTarget, /**< A body that cannot branch was given a target. */
   kMissingTarget,
   kBadTarget,   /**< The target is not a nonzero multiple of 4. */
-  kBadRegister, /**< A token is not a register, or is r1. */
+  kBadRegister, /**< A token is not a register. */
   kCountMismatch,
   kTypeMismatch,
 };
@@ -549,6 +551,8 @@ constexpr MidAsmParam ClassifyMidAsmParam() {
       return MidAsmParam::kF64;
     } else if constexpr (std::is_same_v<T, PPCVRegister>) {
       return MidAsmParam::kVector;
+    } else if constexpr (std::is_same_v<T, PPCRegister>) {
+      return MidAsmParam::kRegisterRead;
     } else if constexpr (std::is_pointer_v<T> && !std::is_function_v<std::remove_pointer_t<T>>) {
       return MidAsmParam::kPointer;
     } else if constexpr (memory::is_mapped_ptr_v<T>) {
@@ -556,6 +560,8 @@ constexpr MidAsmParam ClassifyMidAsmParam() {
     } else {
       return MidAsmParam::kInvalid;
     }
+  } else if constexpr (std::is_same_v<T, const PPCRegister&>) {
+    return MidAsmParam::kRegisterRead;
   } else if constexpr (std::is_lvalue_reference_v<T> &&
                        !std::is_const_v<std::remove_reference_t<T>>) {
     using Bare = std::remove_reference_t<T>;
@@ -770,7 +776,7 @@ constexpr std::string_view TrimMidAsmToken(std::string_view text) {
  * Classifies a register token.
  *
  * @param token The token as written, without blanks.
- * @return The register file the token names, kInvalid for anything else and for r1.
+ * @return The register file the token names, kInvalid for anything else.
  */
 constexpr MidAsmRegisterType ParseMidAsmRegister(std::string_view token) {
   u32 index = 0;
@@ -794,6 +800,7 @@ constexpr MidAsmRegisterType ParseMidAsmRegister(std::string_view token) {
                                                        : MidAsmRegisterType::kInvalid;
   }
   if (token.starts_with("r")) {
+    if (token == "r1") return MidAsmRegisterType::kStack;
     return ParseMidAsmIndex(token.substr(1), 31, index) && index != 1
                ? MidAsmRegisterType::kGPR
                : MidAsmRegisterType::kInvalid;
@@ -817,19 +824,23 @@ constexpr MidAsmRegisterType ParseMidAsmRegister(std::string_view token) {
  */
 constexpr bool IsMidAsmRegisterFit(MidAsmRegisterType reg, MidAsmParam param) {
   switch (reg) {
+    case MidAsmRegisterType::kStack:
+      return param == MidAsmParam::kRegisterRead || param == MidAsmParam::kU32 ||
+             param == MidAsmParam::kU64 || param == MidAsmParam::kPointer ||
+             param == MidAsmParam::kMappedPointer;
     case MidAsmRegisterType::kGPR:
       return param == MidAsmParam::kU32 || param == MidAsmParam::kU64 ||
-             param == MidAsmParam::kRegister || param == MidAsmParam::kPointer ||
+             param == MidAsmParam::kRegister || param == MidAsmParam::kRegisterRead || param == MidAsmParam::kPointer ||
              param == MidAsmParam::kMappedPointer;
     case MidAsmRegisterType::kFPR:
-      return param == MidAsmParam::kF64 || param == MidAsmParam::kRegister;
+      return param == MidAsmParam::kF64 || param == MidAsmParam::kRegister || param == MidAsmParam::kRegisterRead;
     case MidAsmRegisterType::kVR:
       return param == MidAsmParam::kVector || param == MidAsmParam::kVectorRef;
     case MidAsmRegisterType::kCR:
       return param == MidAsmParam::kCR;
     case MidAsmRegisterType::kCTR:
     case MidAsmRegisterType::kReserved:
-      return param == MidAsmParam::kRegister;
+      return param == MidAsmParam::kRegister || param == MidAsmParam::kRegisterRead;
     case MidAsmRegisterType::kXER:
       return param == MidAsmParam::kXER;
     case MidAsmRegisterType::kFPSCR:
@@ -922,7 +933,7 @@ constexpr MidAsmAtResult CheckMidAsmAt(const MidAsmBody& body, std::string_view 
           rex::ppc::detail::MidAsmType::type);                                               \
   static_assert(rex::ppc::detail::IsMidAsmBodyValid(name##_rex_midasm),                      \
                 "A mid asm body takes u32, u64, f64, PPCVRegister, a pointer, a MappedPtr, " \
-                "or a non const reference to a register type or PPCContext");                \
+                "a PPCRegister by value or const reference, or a non const reference to a register type or PPCContext"); \
   REX_DETAIL_MIDASM_ENTRY(ret, name, params)                                                 \
   static ret name##_rex_body params
 // NOLINTEND(bugprone-macro-parentheses)
@@ -1018,7 +1029,7 @@ constexpr MidAsmAtResult CheckMidAsmAt(const MidAsmBody& body, std::string_view 
   REX_DETAIL_MIDASM_AT_CHECK(name, #placement, #__VA_ARGS__, kBadTarget,                       \
                              "REX_MIDASM_AT target must be a nonzero multiple of 4");          \
   REX_DETAIL_MIDASM_AT_CHECK(name, #placement, #__VA_ARGS__, kBadRegister,                     \
-                             "REX_MIDASM_AT register must be r0 to r31 except r1, f0 to f31, " \
+                             "REX_MIDASM_AT register must be r0 to r31, f0 to f31, "           \
                              "v0 to v127, cr0 to cr7, ctr, xer, fpscr, reserved or ctx");      \
   REX_DETAIL_MIDASM_AT_CHECK(name, #placement, #__VA_ARGS__, kCountMismatch,                   \
                              "REX_MIDASM_AT register count must equal the body parameters");   \
