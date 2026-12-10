@@ -521,7 +521,8 @@ try {
     $prefix = Fwd $InstallDir
     $sourcePrefix = Fwd $SrcDir
     $buildPrefix = Fwd $BuildDir
-    $pathFlags = "-march=x86-64-v2 `"-ffile-prefix-map=$sourcePrefix=/src`" `"-ffile-prefix-map=$buildPrefix=/build`""
+    $toolPrefix = Fwd $mingwRoot
+    $pathFlags = "-march=x86-64-v2 `"-ffile-prefix-map=$sourcePrefix=/src`" `"-ffile-prefix-map=$buildPrefix=/build`" `"-ffile-prefix-map=$toolPrefix=/toolchain`""
 
     Push-Location $SrcDir
     try {

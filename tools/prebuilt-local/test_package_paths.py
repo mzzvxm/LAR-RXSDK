@@ -19,7 +19,7 @@ class PackagePathsTest(unittest.TestCase):
 
     def test_absolute_and_build_paths_are_detected_in_binary_and_text(self):
         for value in (b"D:/build/src", b"C:\\build\\src", b"/home/runner/src", b"/tmp/custom-build",
-                      "D:/build/src".encode("utf-16le")):
+                      "D:/build/src".encode("utf-16le"), "D:/build/src".encode("utf-16be")):
             with self.subTest(value=value), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 (root / "file").write_bytes(b"\0" + value + b"\0")
@@ -31,6 +31,17 @@ class PackagePathsTest(unittest.TestCase):
             root = Path(temp)
             (root / "binary").write_bytes(b"\x00B:\\Y\x02\x40\x0f\x9c\xc6")
             check(root, [])
+
+    def test_known_examples_do_not_hide_real_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            header = root / "include/SDL3/SDL_filesystem.h"
+            header.parent.mkdir(parents=True)
+            header.write_bytes(b"example /home/bob/.local/share")
+            check(root, [])
+            header.write_bytes(header.read_bytes() + b" /home/builder/src")
+            with self.assertRaises(ValueError):
+                check(root, [])
 
 
 if __name__ == "__main__":

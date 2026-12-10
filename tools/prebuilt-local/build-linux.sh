@@ -399,8 +399,8 @@ echo "--- Configure"
 cmake --preset linux-amd64 \
   -B "${BUILD}" \
   -DCMAKE_INSTALL_PREFIX="${SDK}" \
-  -DCMAKE_C_FLAGS="-march=x86-64-v2 \"-ffile-prefix-map=${SRC}=/src\" \"-ffile-prefix-map=${BUILD}=/build\"" \
-  -DCMAKE_CXX_FLAGS="-march=x86-64-v2 \"-ffile-prefix-map=${SRC}=/src\" \"-ffile-prefix-map=${BUILD}=/build\"" \
+  -DCMAKE_C_FLAGS="-march=x86-64-v2 \"-ffile-prefix-map=${SRC}=/src\" \"-ffile-prefix-map=${BUILD}=/build\" \"-ffile-prefix-map=${KIT}=/toolchain\"" \
+  -DCMAKE_CXX_FLAGS="-march=x86-64-v2 \"-ffile-prefix-map=${SRC}=/src\" \"-ffile-prefix-map=${BUILD}=/build\" \"-ffile-prefix-map=${KIT}=/toolchain\"" \
   -DREXGLUE_ENABLE_TRACY=OFF \
   -DREXGLUE_BUILD_TESTS=OFF \
   -DREXGLUE_REGISTER_PACKAGE=OFF \

@@ -7,6 +7,12 @@ import re
 from pathlib import Path
 
 ABSOLUTE = re.compile(rb"(?i)(?<![a-z0-9])(?:[a-z]:[/\\]|/home/)[a-z0-9_. -]+[/\\][a-z0-9_. -]+")
+EXAMPLES = {
+    "include/SDL3/SDL_filesystem.h": {b"/home/bob/.local"},
+    "include/imstb_truetype.h": {b"c:/windows/fonts"},
+    "bin/rexui.dll": {b"c:\\windows\\fonts"},
+    "bin/SDL3.dll": {b"c:/windows/usb_vibration", b"c:/windows/usb vibration"},
+}
 
 
 def relocate(root):
@@ -28,9 +34,22 @@ def check(root, build_paths):
         if not path.is_file() or path.is_symlink():
             continue
         data = path.read_bytes()
-        narrow = (data, data[::2], data[1::2])
-        if any(ABSOLUTE.search(part) or any(marker in part for marker in markers) for part in narrow):
-            violations.append(path.relative_to(root).as_posix())
+        name = path.relative_to(root).as_posix()
+        examples = EXAMPLES.get(name, set())
+        bad = any(match.group().lower() not in examples for match in ABSOLUTE.finditer(data))
+        for offset in (0, 1):
+            wide = data[offset::2]
+            for match in ABSOLUTE.finditer(wide):
+                start, end = offset + 2 * match.start(), offset + 2 * match.end()
+                before = data[start - 1:end - 1:2] if start else b""
+                after = data[start + 1:end:2]
+                count = len(match.group())
+                is_wide = (len(before) == count and not any(before)) or (len(after) == count and not any(after))
+                if is_wide and match.group().lower() not in examples:
+                    bad = True
+        if bad or any(marker in data or marker.decode().encode("utf-16le") in data
+                      or marker.decode().encode("utf-16be") in data for marker in markers):
+            violations.append(name)
     if violations:
         raise ValueError("absolute paths in package: " + ", ".join(violations))
 
