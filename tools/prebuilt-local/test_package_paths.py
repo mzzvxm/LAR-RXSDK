@@ -78,10 +78,10 @@ class PackagePathsTest(unittest.TestCase):
             config = Path(temp) / "roots.json"
             config.write_text(json.dumps(roots()), encoding="utf-8-sig")
             command = [sys.executable, "-I", str(Path(__file__).with_name("package_paths.py")), "check", str(root)]
-            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
-            self.assertEqual(subprocess.run([*command, str(config)], capture_output=True).returncode, 0)
+            self.assertNotEqual(subprocess.run(command, capture_output=True, check=False).returncode, 0)
+            self.assertEqual(subprocess.run([*command, str(config)], capture_output=True, check=False).returncode, 0)
             (root / "binary").write_text(roots()["desktop_workspace"][0], encoding="utf-8")
-            self.assertNotEqual(subprocess.run([*command, str(config)], capture_output=True).returncode, 0)
+            self.assertNotEqual(subprocess.run([*command, str(config)], capture_output=True, check=False).returncode, 0)
 
 
 if __name__ == "__main__":

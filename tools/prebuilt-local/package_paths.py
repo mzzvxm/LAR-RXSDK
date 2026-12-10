@@ -39,7 +39,7 @@ def patterns(sources):
     expressions = []
     for value in roots:
         for encoding in ("utf-8", "utf-16le", "utf-16be"):
-            def part(char):
+            def part(char, encoding=encoding):
                 if char == "/":
                     return (b"(?:" + re.escape("/".encode(encoding)) + b"|(?:"
                             + re.escape("\\".encode(encoding)) + b"){1,2})")
