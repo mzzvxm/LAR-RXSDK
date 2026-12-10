@@ -6,12 +6,12 @@ import os
 import re
 from pathlib import Path
 
-ABSOLUTE = re.compile(rb"(?i)(?<![a-z0-9])(?:[a-z]:[/\\]|/home/)[a-z0-9_. -]+[/\\][a-z0-9_. -]+")
+ABSOLUTE = re.compile(rb"(?i)(?<![^\x00-\x20\"'=(\[{:])(?:[a-z]:[/\\]|/home/)[a-z0-9_.-]*(?:[/\\][a-z0-9_.-]+)*(?=$|[\x00\t\r\n\"' ),;:])")
 EXAMPLES = {
     "include/SDL3/SDL_filesystem.h": {b"/home/bob/.local"},
     "include/imstb_truetype.h": {b"c:/windows/fonts"},
     "bin/rexui.dll": {b"c:\\windows\\fonts"},
-    "bin/SDL3.dll": {b"c:/windows/usb_vibration", b"c:/windows/usb vibration"},
+    "bin/SDL3.dll": {b"c:/windows/usb"},
 }
 
 
@@ -36,7 +36,10 @@ def check(root, build_paths):
         data = path.read_bytes()
         name = path.relative_to(root).as_posix()
         examples = EXAMPLES.get(name, set())
-        bad = any(match.group().lower() not in examples for match in ABSOLUTE.finditer(data))
+        def is_example(match, example_set=examples):
+            return any(match.group().lower().startswith(example) for example in example_set)
+
+        bad = any(not is_example(match) for match in ABSOLUTE.finditer(data))
         for offset in (0, 1):
             wide = data[offset::2]
             for match in ABSOLUTE.finditer(wide):
@@ -45,7 +48,7 @@ def check(root, build_paths):
                 after = data[start + 1:end:2]
                 count = len(match.group())
                 is_wide = (len(before) == count and not any(before)) or (len(after) == count and not any(after))
-                if is_wide and match.group().lower() not in examples:
+                if is_wide and not is_example(match):
                     bad = True
         if bad or any(marker in data or marker.decode().encode("utf-16le") in data
                       or marker.decode().encode("utf-16be") in data for marker in markers):

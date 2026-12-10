@@ -18,7 +18,7 @@ class PackagePathsTest(unittest.TestCase):
             check(root, [])
 
     def test_absolute_and_build_paths_are_detected_in_binary_and_text(self):
-        for value in (b"D:/build/src", b"C:\\build\\src", b"/home/runner/src", b"/tmp/custom-build",
+        for value in (b"D:/", b"C:/file", b"P:/x", b"/home/user", b"D:/build/src", b"C:\\build\\src", b"/home/runner/src", b"/tmp/custom-build",
                       "D:/build/src".encode("utf-16le"), "D:/build/src".encode("utf-16be")):
             with self.subTest(value=value), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
