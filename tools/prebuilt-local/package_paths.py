@@ -6,12 +6,16 @@ import os
 import re
 from pathlib import Path
 
-ABSOLUTE = re.compile(rb"(?i)(?<![^\x00-\x20\"'=(\[{:])(?:[a-z]:[/\\]|/home/)[a-z0-9_.-]*(?:[/\\][a-z0-9_.-]+)*(?=$|[\x00\t\r\n\"' ),;:])")
+ABSOLUTE = re.compile(
+    rb"(?i)(?<![^\x00-\x20\"'=(\[{:])"
+    rb"(?:[cdp]:[/\\][a-z0-9_.-]*|[a-z]:[/\\][a-z0-9_.-]{2,}|/home/[a-z0-9_.-]*)"
+    rb"(?:[/\\][a-z0-9_.-]+)*(?=$|[\x00\t\r\n\"' ),;:])"
+)
 EXAMPLES = {
-    "include/SDL3/SDL_filesystem.h": {b"/home/bob/.local"},
-    "include/imstb_truetype.h": {b"c:/windows/fonts"},
-    "bin/rexui.dll": {b"c:\\windows\\fonts"},
-    "bin/SDL3.dll": {b"c:/windows/usb"},
+    "include/SDL3/SDL_filesystem.h": {b"/home/bob/.local/share"},
+    "include/imstb_truetype.h": {b"c:/windows/fonts/arialbd.ttf", b"c:/windows/fonts/times.ttf"},
+    "bin/rexui.dll": {b"c:\\windows\\fonts\\msgothic.ttc"},
+    "bin/SDL3.dll": {b"c:/windows/usb", b"c:/windows/usb_vibration"},
 }
 
 
@@ -36,8 +40,13 @@ def check(root, build_paths):
         data = path.read_bytes()
         name = path.relative_to(root).as_posix()
         examples = EXAMPLES.get(name, set())
-        def is_example(match, example_set=examples):
-            return any(match.group().lower().startswith(example) for example in example_set)
+        def is_example(match, example_set=examples, filename=name, content=data):
+            value = match.group().lower()
+            if value in example_set:
+                return True
+            known_root = b"generic user storage driver\0C:/\0\0/\0"
+            return (filename == "bin/SDL3.dll" and value == b"c:/" and known_root in content
+                    and match.start() == content.index(known_root) + len(b"generic user storage driver\0"))
 
         bad = any(not is_example(match) for match in ABSOLUTE.finditer(data))
         for offset in (0, 1):

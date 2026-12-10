@@ -18,7 +18,7 @@ class PackagePathsTest(unittest.TestCase):
             check(root, [])
 
     def test_absolute_and_build_paths_are_detected_in_binary_and_text(self):
-        for value in (b"D:/", b"C:/file", b"P:/x", b"/home/user", b"D:/build/src", b"C:\\build\\src", b"/home/runner/src", b"/tmp/custom-build",
+        for value in (b"D:/", b"C:/file", b"P:/x", b"E:/work/src", b"/home/user", b"D:/build/src", b"C:\\build\\src", b"/home/runner/src", b"/tmp/custom-build",
                       "D:/build/src".encode("utf-16le"), "D:/build/src".encode("utf-16be")):
             with self.subTest(value=value), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -40,6 +40,17 @@ class PackagePathsTest(unittest.TestCase):
             header.write_bytes(b"example /home/bob/.local/share")
             check(root, [])
             header.write_bytes(header.read_bytes() + b" /home/builder/src")
+            with self.assertRaises(ValueError):
+                check(root, [])
+
+    def test_known_sdl_system_root_does_not_hide_build_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sdl = root / "bin/SDL3.dll"
+            sdl.parent.mkdir()
+            sdl.write_bytes(b"generic user storage driver\0C:/\0\0/\0")
+            check(root, [])
+            sdl.write_bytes(sdl.read_bytes() + b"\0C:/work\0")
             with self.assertRaises(ValueError):
                 check(root, [])
 
