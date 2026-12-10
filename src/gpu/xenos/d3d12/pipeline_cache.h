@@ -208,6 +208,8 @@ class PipelineCache {
     kBlendFactor,
     kInvBlendFactor,
     kSrcAlphaSat,
+    kAlphaFactor,
+    kInvAlphaFactor,
   };
 
   // Changing PipelineRenderTarget requires bumping PipelineDescription::kVersion.
@@ -273,7 +275,7 @@ class PipelineCache {
 
     bool operator==(const PipelineDescription&) const = default;
 
-    static constexpr u32 kVersion = 0x20210425;
+    static constexpr u32 kVersion = 0x20261207;
   });
 
   REX_PACKED_STRUCT(PipelineStoredDescription, {

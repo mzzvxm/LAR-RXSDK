@@ -106,6 +106,8 @@ void TitleState::ResolveRoots() {
   game_data_root_ = paths.game_root.Get();
   game_flags_ =
       paths.game_writable.Get() ? filesystem::MountFlags::kWritable : filesystem::MountFlags::kNone;
+  game_vfs_overlay_root_ = paths.game_vfs_overlay.Get();
+  game_vfs_write_overlay_root_ = paths.game_vfs_write_overlay.Get();
   user_data_root_ = REX_PATHS().user_root.Get();
   update_data_root_ = paths.update_root.Get();
   metadata_root_ = paths.metadata_root.GetLayer() == SettingLayer::kDefault
@@ -174,6 +176,9 @@ std::optional<std::filesystem::path> TitleState::FindMetadataPath(
     return std::nullopt;
   }
 
+  if (game_source_ && game_data_root_.empty()) {
+    return std::nullopt;
+  }
   const std::filesystem::path candidates[] = {
       game_data_root_ / "metadata" / relative_path,
       game_data_root_.parent_path() / "metadata" / relative_path,
@@ -233,11 +238,26 @@ Result<void> TitleState::LoadKernel() {
   // The standard mounts come before the subsystems, so a game folder that is not there fails the
   // load before anything is written to disk. Attaching XAM creates the profile folders, and in a
   // tool the user root is the game root, so a missing game folder would be created by it.
-  if (game_data_root_.empty()) {
+  if (game_data_root_.empty() && !game_source_) {
     REXSYS_WARN("TitleRuntime::Load: no game_data_root, the standard mounts are skipped");
   } else {
-    if (auto mounted =
-            file_system_->ConfigureStandardMounts(game_data_root_, update_data_root_, game_flags_);
+    const std::filesystem::path cache_root = REX_PATHS().cache_root.Get();
+    const std::filesystem::path scratch_root =
+        cache_root.empty() ? std::filesystem::path() : cache_root / "game_writes";
+    std::vector<filesystem::MountSource> vfs_overlays;
+    if (!game_vfs_overlay_root_.empty()) {
+      vfs_overlays.push_back({game_vfs_overlay_root_, {}});
+    }
+    vfs_overlays.insert(vfs_overlays.end(), vfs_overlays_.begin(), vfs_overlays_.end());
+    stfs_devices_.Reset();
+    if (auto mounted = file_system_->ConfigureStandardMounts(
+            {.game_root = game_data_root_,
+             .provider = game_source_,
+             .vfs_overlays = vfs_overlays,
+             .vfs_write_overlay = game_vfs_write_overlay_root_,
+             .scratch_root = scratch_root,
+             .update_root = update_data_root_,
+             .game_flags = game_flags_});
         !mounted) {
       return fail(X_STATUS_UNSUCCESSFUL, mounted.error().message);
     }
@@ -752,6 +772,22 @@ void TitleState::Unload() {
   monitor_ = {};
   running_ = false;
   Shutdown();
+}
+
+Result<void> TitleState::SetGameSource(std::shared_ptr<filesystem::IFileSystemProvider> source) {
+  if (IsLoaded()) {
+    return Err(ErrorCategory::kRuntime, "the game source cannot change while a title is loaded");
+  }
+  game_source_ = std::move(source);
+  return Ok();
+}
+
+Result<void> TitleState::SetVFSOverlays(std::vector<filesystem::MountSource> overlays) {
+  if (IsLoaded()) {
+    return Err(ErrorCategory::kRuntime, "VFS overlays cannot change while a title is loaded");
+  }
+  vfs_overlays_ = std::move(overlays);
+  return Ok();
 }
 
 bool TitleState::IsLoaded() const {

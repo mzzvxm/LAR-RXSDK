@@ -3,6 +3,7 @@
  */
 
 #include <rex/app/title_app.h>
+#include <rex/exit_code.h>
 
 #include <cstring>
 #include <filesystem>
@@ -59,6 +60,18 @@ void ShutdownCOM() {}
 namespace rex::app {
 
 namespace {
+
+ExitCode ExitCodeOf(rex::kernel::TitleExitReason reason) {
+  switch (reason) {
+    case rex::kernel::TitleExitReason::kNormalExit:
+    case rex::kernel::TitleExitReason::kHardExit:
+      return ExitCode::kSuccess;
+    case rex::kernel::TitleExitReason::kTitleDataError:
+    case rex::kernel::TitleExitReason::kBugCheck:
+      return ExitCode::kFailure;
+  }
+  return ExitCode::kFailure;
+}
 
 std::string ExitMessage(rex::kernel::TitleExitReason reason) {
   switch (reason) {
@@ -220,19 +233,28 @@ Result<void> TitleApp::LaunchTitle() {
     return Fail("title", Error(ErrorCategory::kRuntime, std::string(message)));
   };
   rex::kernel::TitleRuntime& title = state_->runtime;
-  const std::filesystem::path game_root = title.GetTitlePaths().game_root.Get();
-  if (game_root.empty()) {
-    return failure("--game_data_root was not provided");
+  auto source = CreateGameSource();
+  if (!source) {
+    return failure(source.error().message);
   }
-  // A folder with the game files, or a disc image file.
-  std::error_code exists_ec;
-  if (!std::filesystem::exists(game_root, exists_ec)) {
-    if (exists_ec) {
-      return failure(std::format("--game_data_root {} cannot be checked, {}",
-                                 rex::string::PathToUTF8(game_root), exists_ec.message()));
+  if (!*source) {
+    const std::filesystem::path game_root = title.GetTitlePaths().game_root.Get();
+    if (game_root.empty()) {
+      return failure("--game_data_root was not provided");
     }
-    return failure(
-        std::format("--game_data_root {} does not exist", rex::string::PathToUTF8(game_root)));
+    // A folder with the game files, or a package or disc image file.
+    std::error_code exists_ec;
+    if (!std::filesystem::exists(game_root, exists_ec)) {
+      if (exists_ec) {
+        return failure(std::format("--game_data_root {} cannot be checked, {}",
+                                   rex::string::PathToUTF8(game_root), exists_ec.message()));
+      }
+      return failure(
+          std::format("--game_data_root {} does not exist", rex::string::PathToUTF8(game_root)));
+    }
+  }
+  if (auto set = title.SetGameSource(*std::move(source)); !set) {
+    return failure(set.error().message);
   }
 
   if (AsksForUserName() && !AskForUserName(*this, title)) {
@@ -283,13 +305,17 @@ void TitleApp::RestartTitle() {
     return;
   }
   UnloadTitle();
-  if (!LaunchTitle()) {
-    ::rex::app::RequestShutdown(1);
+  if (auto launched = LaunchTitle(); !launched) {
+    ::rex::app::RequestShutdown(static_cast<i32>(ExitCode::kFailure));
   }
 }
 
 bool TitleApp::AsksForUserName() const {
   return false;
+}
+
+Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>> TitleApp::CreateGameSource() {
+  return std::shared_ptr<rex::filesystem::IFileSystemProvider>();
 }
 
 Result<void> TitleApp::OnTitleLaunch(rex::kernel::TitleRuntime&) {
@@ -312,7 +338,7 @@ void TitleApp::OnTitleExit(rex::kernel::TitleExitReason reason) {
     return;
   }
   if (IsShutdownRequested() || !GetUI().HasWindow()) {
-    ::rex::app::RequestShutdown(0);
+    ::rex::app::RequestShutdown(static_cast<i32>(ExitCodeOf(reason)));
     return;
   }
   GetUI().ShowPrompt(

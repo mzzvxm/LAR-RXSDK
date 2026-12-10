@@ -15,6 +15,7 @@
 
 #include <rex/app/app.h>
 #include <rex/cli.h>
+#include <rex/filesystem/file_system_provider.h>
 #include <rex/ppc/image.h>
 #include <rex/platform.h>
 #include <rex/result.h>
@@ -43,7 +44,8 @@ class REX_APP_API TitleApp : public App {
   ~TitleApp() override;
 
   /**
-   * The launch phase. Runs TitleRuntime::Load, OnTitleLaunch, then TitleRuntime::Launch. Call on
+   * The launch phase. Runs CreateGameSource, TitleRuntime::Load, OnTitleLaunch, then
+   * TitleRuntime::Launch. Call on
    * the UI thread after Init. Returns Ok and does nothing once shutdown is requested.
    *
    * A program that turns on AsksForUserName, with a window and an empty kernel.user_name, first
@@ -81,6 +83,17 @@ class REX_APP_API TitleApp : public App {
   virtual bool AsksForUserName() const;
 
   /**
+   * Returns the file tree that LaunchTitle mounts as the game, before TitleRuntime::Load. A tree
+   * replaces title.game_root, which LaunchTitle then neither requires nor checks. A restart calls
+   * it again.
+   *
+   * @return The file tree, null to mount title.game_root, or the error that stops the launch. The
+   *         default returns null.
+   */
+  [[nodiscard]] virtual Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>>
+  CreateGameSource();
+
+  /**
    * Runs after TitleRuntime::Load and before the guest starts.
    *
    * @return Ok, or an error that stops the launch.
@@ -89,8 +102,10 @@ class REX_APP_API TitleApp : public App {
 
   /**
    * The title exited on its own. The default asks the player to restart or exit. For
-   * TitleExitReason::kRelaunch it starts the process again, or restarts the title in place where
-   * the host cannot start a process.
+   * TitleExitReason::kRelaunch it starts the process again, or restarts the title in place
+   * where the host cannot start a process. With no window or a shutdown requested it
+   * requests shutdown with 0 for kNormalExit and kHardExit, and 1 for kTitleDataError
+   * and kBugCheck.
    */
   virtual void OnTitleExit(rex::kernel::TitleExitReason reason);
 
@@ -129,7 +144,7 @@ class REX_APP_API TitleApp : public App {
 
 /**
  * Defines main, and wWinMain on Windows, for a title app. An exception that escapes is printed to
- * stderr and the exit code is 1.
+ * stderr and the exit code is rex::ExitCode::kFailure.
  *
  * @param AppClass A class deriving from rex::app::TitleApp whose default constructor passes the app
  * name and the kPPCImageConfig that the codegen init header declares to TitleApp.
