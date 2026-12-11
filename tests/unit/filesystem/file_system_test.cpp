@@ -564,6 +564,24 @@ REX_TEST_CASE("The standard mounts create no cache link", "[filesystem][mounts]"
   CHECK(CodeOf(info.error()) == FileSystemError::kNoMount);
 }
 
+REX_TEST_CASE("A guest cache link reaches either cache device", "[filesystem][mounts]") {
+  Fixture fixture;
+  ConfigureMounts(fixture);
+  auto& fs = fixture.GetFileSystem();
+  REQUIRE(fs.Link("cache:", "\\Device\\cache1"));
+  REQUIRE(fs.Stat("cache:\\"));
+  auto created = fs.Open("cache:\\one.bin", {.disposition = Disposition::kCreate,
+                                               .access = Access::kWriteAccess,
+                                               .require_file = true});
+  REQUIRE(created);
+  CHECK(fs.Stat("\\Device\\Harddisk0\\Cache1\\one.bin"));
+  REQUIRE(fs.Unlink("cache:"));
+  REQUIRE(fs.Link("cache:", "\\Device\\cache0"));
+  REQUIRE(fs.Stat("cache:\\"));
+  CHECK_FALSE(fs.Stat("cache:\\one.bin"));
+  CHECK_FALSE(fs.Stat("\\Device\\Harddisk0\\Cache0\\one.bin"));
+}
+
 REX_TEST_CASE("A raw write past the size of a cache partition returns kDiskFull",
               "[filesystem][mounts]") {
   Fixture fixture;

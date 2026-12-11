@@ -451,6 +451,8 @@ Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
         std::make_unique<MemoryLayer>(
             MemoryLayerOptions{.capacity = kCachePartitionSize, .raw_root = true})));
   }
+  REX_TRY_VOID(Link("\\Device\\cache0", kCachePartition0));
+  REX_TRY_VOID(Link("\\Device\\cache1", kCachePartition1));
   return Ok();
 }
 
