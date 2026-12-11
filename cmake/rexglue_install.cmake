@@ -255,7 +255,7 @@ if (APPLE)
   )
 endif ()
 
-if (APPLE)
+if (APPLE AND REXGLUE_GPU_VULKAN)
   get_target_property(_vulkan_loader_path Vulkan::Vulkan IMPORTED_LOCATION)
   get_filename_component(_vulkan_loader_path "${_vulkan_loader_path}" REALPATH)
   install(

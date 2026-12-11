@@ -29,8 +29,10 @@ set(REXGLUE_MODULE_TARGETS
     rexapu-sdl3
     rexhid-sdl3
     rexgpu-xenos-null
-    rexgpu-xenos-vulkan
 )
+if (REXGLUE_GPU_VULKAN)
+  list(APPEND REXGLUE_MODULE_TARGETS rexgpu-xenos-vulkan)
+endif ()
 if (WIN32)
   list(APPEND REXGLUE_MODULE_TARGETS rexhid-xinput)
 endif ()

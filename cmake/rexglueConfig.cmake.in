@@ -1,6 +1,7 @@
 @PACKAGE_INIT@
 
 set(REXGLUE_VERSION_STRING "@REXGLUE_FULL_VERSION@")
+set(REXGLUE_GPU_VULKAN "@REXGLUE_GPU_VULKAN@")
 
 # What the package was built with.
 # REXGLUE_STDLIB and REXGLUE_LIBSTDCXX_RELEASE are set on Linux only.
@@ -44,7 +45,7 @@ foreach (_rexglue_module_file IN LISTS _rexglue_module_files)
   include("${_rexglue_module_file}")
 endforeach ()
 
-if (APPLE)
+if (APPLE AND REXGLUE_GPU_VULKAN)
   if (NOT TARGET rex::vulkan-loader)
     add_library(rex::vulkan-loader SHARED IMPORTED)
     set_target_properties(
