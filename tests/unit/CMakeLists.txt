@@ -338,6 +338,11 @@ if (MSVC)
   target_link_options(unit_tests PRIVATE "LINKER:/IGNORE:4217")
 endif ()
 
+# libc++ compares exception type names by address across the loaded test module.
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_link_options(unit_tests PRIVATE "LINKER:--export-dynamic-symbol=_ZTSN3rex4test10UnwindStopE")
+endif ()
+
 # gpr_save_runtime_test.cpp runs the GPR and LR save and restore helpers of the generated pch.h.
 # Their text is cut out of the pch template here, from the first helper declaration up to the next
 # define, and written as an include for the test, so the test compiles the code a generated pch.h
