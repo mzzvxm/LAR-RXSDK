@@ -269,7 +269,7 @@ Result<void> TitleApp::LaunchTitle() {
     }
     // Marketplace content dropped in a DLC folder next to the executable installs now, when the
     // running title is known. Content that is already installed is skipped.
-    // CHECK: IContentManager::InstallAllFromDirectory (WP-C1) is callable from here, before the
+    // CHECK: IContentManager::InstallAllFromDirectory is callable from here, before the
     // systems attach in Launch.
     if (const std::filesystem::path dlc = platform::GetExecutableFolder() / "DLC";
         std::filesystem::is_directory(dlc)) {

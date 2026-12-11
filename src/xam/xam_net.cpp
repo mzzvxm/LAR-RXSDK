@@ -113,7 +113,7 @@ kernel::X_HANDLE GuestToSocketHandle(u32 fd) {
 // Hands the profile gamertag to the online client so every register/heartbeat carries it. Only
 // safe from a guest thread (touches the title state); the client caches the copy its heartbeat
 // thread sends.
-// CHECK: UserProfile::GetName/GetXUID are v0.11's names; WP-C1 may rename them.
+// CHECK: UserProfile::GetName/GetXUID are v0.11's names; they may change.
 void PushGamertag(OnlineClient& client) {
   rex::xam::UserProfile& profile = CurrentXAM().GetUserProfile();
   client.SetGamertag(profile.GetName().c_str());
