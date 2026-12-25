@@ -21,6 +21,9 @@
 #include <rex/math.h>
 #include "gpu/xenos/host/d3d12/d3d12_api.h"
 #include "gpu/xenos/host/deferred_stream.h"
+#ifdef REXGLUE_ENABLE_PROFILING
+#include "gpu/xenos/host/profile_zone_recorder.h"
+#endif
 
 namespace rex::gpu::d3d12 {
 
@@ -530,6 +533,11 @@ class DeferredCommandList {
     std::memcpy(args_ptr + sizeof(DebugMarkerHeader), label_name, label_len + 1);
   }
 
+#ifdef REXGLUE_ENABLE_PROFILING
+  /** Returns the profiler zones of the recorded commands. */
+  auto& GetProfileZones() { return profile_zones_; }
+#endif
+
  private:
   enum class Command : u8 {
     kD3DClearDepthStencilView,
@@ -576,11 +584,19 @@ class DeferredCommandList {
     kEndDebugMarker,
     kInsertDebugMarker,
     kHoistedCommands,
+#ifdef REXGLUE_ENABLE_PROFILING
+    kBeginProfileZone,
+    kEndProfileZone,
+#endif
   };
 
   using Stream = gpu::DeferredStream<Command>;
   using CommandHeader = Stream::Header;
   static constexpr size_t kCommandHeaderSizeElements = Stream::kHeaderSizeElements;
+#ifdef REXGLUE_ENABLE_PROFILING
+  using ProfileZones =
+      gpu::ProfileZoneRecorder<Command, Command::kBeginProfileZone, Command::kEndProfileZone>;
+#endif
 
   struct ClearDepthStencilViewHeader {
     D3D12_CPU_DESCRIPTOR_HANDLE depth_stencil_view;
@@ -734,6 +750,9 @@ class DeferredCommandList {
   Stream command_stream_;
   Stream hoisted_stream_;
   Stream* write_stream_ = &command_stream_;
+#ifdef REXGLUE_ENABLE_PROFILING
+  ProfileZones profile_zones_{command_stream_};
+#endif
 };
 
 }  // namespace rex::gpu::d3d12

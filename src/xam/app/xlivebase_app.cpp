@@ -95,7 +95,7 @@ kernel::X_HRESULT XLiveBaseApp::DispatchMessageSync(u32 message, u32 buffer_ptr,
 
   // [invite-probe] Log XLIVEBASE messages so an in-cruise race invite shows its
   // path. Skip the per-frame polls that otherwise flood the log:
-  //   0x0005800E session module poll, 0x00058009 IsOnline, 0x00058004 GetLogonId.
+  //   0x0005800E XUserMuteListQuery, 0x00058009 IsOnline, 0x00058004 GetLogonId.
   // Result so far: invites do NOT go through XLIVEBASE (no 0x0005_0002 XInviteSend
   // seen), so the challenge is a game/session mechanism, not this path.
   if (message != 0x0005800E && message != 0x00058009 && message != 0x00058004) {
@@ -131,6 +131,15 @@ kernel::X_HRESULT XLiveBaseApp::DispatchMessageSync(u32 message, u32 buffer_ptr,
       }
       return kernel::X_E_SUCCESS;
     }
+    case 0x0005800E: {
+      // XUserMuteListQuery(dwUserIndex, XuidRemoteTalker, pfOnMuteList):
+      //   buffer_ptr (arg1)    = { be_u32 user_index, u32 pad, be_u64 xuid, be_u32 out_result }
+      //   buffer_length (arg2) = guest pointer to be_u32 pfOnMuteList (BOOL*)
+      REXXAM_DEBUG("XUserMuteListQuery({:08X}, {:08X})", buffer_ptr, buffer_length);
+      memory::store<be_u32>(membase_.TranslateVirtual(buffer_length), 0);
+      memory::store<be_u32>(buffer + 16, 0);
+      return kernel::X_E_SUCCESS;
+    }
     case 0x00058020: {
       if (HasFriendsHandlers()) {
         return CreateFriendsEnumerator(membase_, buffer_length);
@@ -148,18 +157,6 @@ kernel::X_HRESULT XLiveBaseApp::DispatchMessageSync(u32 message, u32 buffer_ptr,
     }
     case 0x00058035: {
       REXXAM_DEBUG("XLiveBase::Unk58035({:08X}, {:08X})", buffer_ptr, buffer_length);
-      return kernel::X_E_SUCCESS;
-    }
-    case 0x0005800E: {
-      // Session module call (guest sub_8274B3F8, XMsgInProcessCall id 360462).
-      // Both args are guest pointers ~0x70 apart (a request struct and a result
-      // struct), not a ptr/length pair. The guest reads its result from the
-      // second struct, which it lays out before calling; the shipped XAM path
-      // fills a status word there. Leaving it as the guest initialized it and
-      // returning success is the benign offline answer -- same treatment as the
-      // other fixed 0x58xxx session calls above. Revisit if a title reads a
-      // field we must populate.
-      REXXAM_DEBUG("XLiveBase::SessionUnk5800E({:08X}, {:08X})", buffer_ptr, buffer_length);
       return kernel::X_E_SUCCESS;
     }
     case 0x00058046: {

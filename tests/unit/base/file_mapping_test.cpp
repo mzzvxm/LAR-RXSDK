@@ -55,7 +55,8 @@ REX_TEST_CASE("A file mapping on macOS gives up its name at once and keeps its m
 
 #endif
 
-#if REX_PLATFORM_WIN32
+// Android shared memory regions have no global name. A second creation never collides.
+#if REX_PLATFORM_WIN32 || !REX_PLATFORM_ANDROID
 
 // POSIX drops the name as soon as the object exists, so only Windows keeps it taken.
 REX_TEST_CASE("Creating a file mapping under a name that exists fails", "[base][file_mapping]") {

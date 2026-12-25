@@ -34,7 +34,7 @@
 #include <rex/hid/input_driver.h>
 #include <rex/hid/pad.h>
 #include <rex/platform.h>
-#include <rex/platform/file.h>
+#include <rex/setting.h>
 #include <rex/settings_registry.h>
 #include <rex/string/text.h>
 
@@ -596,8 +596,13 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
         ++state->revision;
 
         if (!mappings.empty()) {
-          const std::filesystem::path path =
-              mappings.is_relative() ? rex::platform::GetExecutableFolder() / mappings : mappings;
+          std::filesystem::path path =
+              mappings.is_relative()
+                  ? rex::detail::ResolveSettingPath(std::filesystem::path("{app.root}")) / mappings
+                  : mappings;
+          // A resolved setting path uses '/' and the join adds the native separator. The log
+          // line and SDL get the native form.
+          path.make_preferred();
           // SDL reads file names as UTF-8.
           const std::string file_name = rex::string::PathToUTF8(path);
           std::error_code exists_ec;
@@ -656,6 +661,10 @@ void SDL3InputDriver::Shutdown() {
     }
   });
   if (!ran) {
+    if (state->events_up) {
+      SDL_RemoveEventWatch(&State::EventWatch, state.get());
+      state->events_up = false;
+    }
     REXHID_WARN("SDL input was not stopped, {}", ran.error().message);
   }
 }

@@ -47,7 +47,7 @@ void DeferredCommandList::ExtendHoistPoint(size_t hoist_point) {
 
 void DeferredCommandList::Execute(ID3D12GraphicsCommandList* command_list,
                                   ID3D12GraphicsCommandList1* command_list_1) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Command list writing");
   ExecuteCommands(command_list, command_list_1, command_stream_.Data(), command_stream_.Size(),
                   hoisted_stream_.Data());
 }
@@ -336,6 +336,15 @@ void DeferredCommandList::ExecuteCommands(ID3D12GraphicsCommandList* command_lis
                           args.end - args.begin, hoisted_stream);
         }
       } break;
+#ifdef REXGLUE_ENABLE_PROFILING
+      case Command::kBeginProfileZone: {
+        command_processor_.GetGPUProfileZones().Begin(
+            *reinterpret_cast<const tracy::SourceLocationData* const*>(stream));
+      } break;
+      case Command::kEndProfileZone: {
+        command_processor_.GetGPUProfileZones().End();
+      } break;
+#endif
       default:
         REX_UNHANDLED_CASE(header.command);
         break;

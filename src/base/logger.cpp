@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <format>
@@ -144,6 +145,19 @@ class LetterFlag final : public spdlog::custom_flag_formatter {
   }
 };
 
+std::atomic<u32> frame_number{0};
+
+class FrameFlag final : public spdlog::custom_flag_formatter {
+ public:
+  void format(const spdlog::details::log_msg&, const std::tm&, spdlog::memory_buf_t& out) override {
+    out.append(std::format("f{:06d}", frame_number.load(std::memory_order_relaxed)));
+  }
+
+  std::unique_ptr<custom_flag_formatter> clone() const override {
+    return std::make_unique<FrameFlag>();
+  }
+};
+
 class ThreadFlag final : public spdlog::custom_flag_formatter {
  public:
   void format(const spdlog::details::log_msg& message, const std::tm&,
@@ -157,12 +171,12 @@ class ThreadFlag final : public spdlog::custom_flag_formatter {
 };
 
 constexpr std::string_view kBuiltinFlags = "vtPnlLaAbBcCYDxmdHIMSefFEprRTXz%+^$@sg#!oiuO";
-constexpr std::string_view kRexFlags = "Qj";
+constexpr std::string_view kRexFlags = "Qjw";
 
 std::unique_ptr<spdlog::formatter> MakeFormatter(const std::string& pattern) {
   auto formatter =
       std::make_unique<spdlog::pattern_formatter>(spdlog::pattern_time_type::local, "\n");
-  formatter->add_flag<LetterFlag>('Q').add_flag<ThreadFlag>('j');
+  formatter->add_flag<LetterFlag>('Q').add_flag<ThreadFlag>('j').add_flag<FrameFlag>('w');
   formatter->set_pattern(pattern);
   return formatter;
 }
@@ -286,6 +300,10 @@ class CappedFileSink final : public spdlog::sinks::base_sink<std::mutex> {
 };
 
 }  // namespace
+
+void AdvanceFrameNumber() {
+  frame_number.fetch_add(1, std::memory_order_relaxed);
+}
 
 bool IsInSinks() {
   return t_sinks_depth > 0;

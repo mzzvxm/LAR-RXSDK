@@ -23,16 +23,10 @@
 #include <rex/setting.h>
 #include <rex/types.h>
 #include <rex/utility.h>
+#include "gpu/xenos/readback_policy.h"
 #include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
-
-enum class ReadbackResolveMode : u8 {
-  kDisabled,
-  kFast,
-  kSome,
-  kFull,
-};
 
 /** An inclusive range of a rule key. A bound left out is 0 or the maximum. */
 struct ResolveRuleRange {

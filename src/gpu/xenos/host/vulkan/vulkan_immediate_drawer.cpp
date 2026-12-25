@@ -28,8 +28,8 @@ namespace gpu {
 namespace vulkan {
 
 namespace shaders {
-#include "../shaders/vulkan_spirv/immediate_ps.h"
-#include "../shaders/vulkan_spirv/immediate_vs.h"
+#include "gpu/xenos/host/shaders/vulkan_spirv/immediate_ps.h"
+#include "gpu/xenos/host/shaders/vulkan_spirv/immediate_vs.h"
 }  // namespace shaders
 
 std::unique_ptr<VulkanImmediateDrawer> VulkanImmediateDrawer::Create(
@@ -477,6 +477,7 @@ void VulkanImmediateDrawer::OnLeavePresenter() {
     dfn.vkDestroyBuffer(device, submitted_texture_upload_buffer.buffer, nullptr);
     dfn.vkFreeMemory(device, submitted_texture_upload_buffer.buffer_memory, nullptr);
   }
+  texture_upload_buffers_submitted_.clear();
 
   vertex_buffer_pool_->ResetSubmissionTimeline();
 
@@ -922,20 +923,13 @@ void VulkanImmediateDrawer::DestroyTextureResource(VulkanOverlayTexture::Resourc
 void VulkanImmediateDrawer::OnImmediateTextureDestroyed(VulkanOverlayTexture& texture) {
   size_t pending_upload_index = texture.pending_upload_index;
   if (pending_upload_index != SIZE_MAX) {
-    // The upload hasn't been recorded in a command buffer, so its staging buffer isn't in use by
-    // the GPU. Without freeing it here, a texture destroyed before it was drawn (no overlay was
-    // ever shown, so the pending uploads never ran) leaks the buffer and its memory.
-    {
-      const PendingTextureUpload& abandoned_upload = texture_uploads_pending_[pending_upload_index];
-      if (abandoned_upload.buffer != VK_NULL_HANDLE) {
-        const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
-        const VkDevice device = vulkan_device_->GetDevice();
-        dfn.vkDestroyBuffer(device, abandoned_upload.buffer, nullptr);
-        dfn.vkFreeMemory(device, abandoned_upload.buffer_memory, nullptr);
-      }
-    }
+    PendingTextureUpload& pending_upload = texture_uploads_pending_[pending_upload_index];
+    // Frees the upload buffer of the copy not yet recorded.
+    const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
+    const VkDevice device = vulkan_device_->GetDevice();
+    objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device, pending_upload.buffer);
+    objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, pending_upload.buffer_memory);
     if (pending_upload_index + 1 < texture_uploads_pending_.size()) {
-      PendingTextureUpload& pending_upload = texture_uploads_pending_[pending_upload_index];
       pending_upload = texture_uploads_pending_.back();
       if (pending_upload.texture) {
         pending_upload.texture->pending_upload_index = pending_upload_index;

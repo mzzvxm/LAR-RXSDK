@@ -76,8 +76,6 @@ class VulkanSettings : public SettingOwner {
               "Render target implementation path. When empty, the driver uses host framebuffers",
               Allowed("", "fbo", "fsi"), kInitOnly);
   REX_SETTING(bool, sparse_shared_memory, true, "Use sparse shared memory", kRequiresRestart);
-  REX_SETTING(bool, cube_map_edge_filtering_off, false,
-              "Sample cube maps without edge filtering across faces");
   REX_SETTING(std::string, texture_load_storage_copy, "auto",
               "Copy loaded single-level textures into their images with a compute shader instead "
               "of vkCmdCopyBufferToImage: on, off, or auto (on with NVIDIA, where "

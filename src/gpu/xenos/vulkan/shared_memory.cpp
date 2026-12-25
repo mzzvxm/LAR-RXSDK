@@ -18,7 +18,7 @@
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
-#include "gpu/xenos/physical_memory.h"
+#include "xenos/physical_memory.h"
 #include <rex/logging/log_category.h>
 #include <rex/platform/perf.h>
 #include <rex/math.h>
@@ -192,23 +192,30 @@ void VulkanSharedMemory::Use(Usage usage, std::pair<u32, u32> written_range) {
   written_range.first = std::min(written_range.first, kBufferSize);
   written_range.second = std::min(written_range.second, kBufferSize - written_range.first);
   REX_ASSERT(usage != Usage::kRead || !written_range.second);
-  if (last_usage_ != usage || last_written_range_.second) {
-    VkPipelineStageFlags src_stage_mask, dst_stage_mask;
-    VkAccessFlags src_access_mask, dst_access_mask;
-    GetUsageMasks(last_usage_, src_stage_mask, src_access_mask);
-    GetUsageMasks(usage, dst_stage_mask, dst_access_mask);
+  SharedMemoryUsageBarrier barrier = GetSharedMemoryUsageBarrier(
+      last_usage_, last_written_range_.second, usage, written_range.second);
+  if (barrier != SharedMemoryUsageBarrier::kNone) {
+    SharedMemoryUsageMasks src =
+        GetSharedMemoryUsageMasks(last_usage_, guest_shader_pipeline_stages_);
+    SharedMemoryUsageMasks dst = GetSharedMemoryUsageMasks(usage, guest_shader_pipeline_stages_);
     VkDeviceSize offset, size;
-    if (last_usage_ == usage) {
-      offset = static_cast<VkDeviceSize>(last_written_range_.first);
-      size = static_cast<VkDeviceSize>(last_written_range_.second);
-    } else {
-      // A usage change covers all earlier writes.
-      offset = 0;
-      size = VK_WHOLE_SIZE;
-      last_usage_ = usage;
+    switch (barrier) {
+      case SharedMemoryUsageBarrier::kLastWrittenRange:
+        offset = static_cast<VkDeviceSize>(last_written_range_.first);
+        size = static_cast<VkDeviceSize>(last_written_range_.second);
+        break;
+      case SharedMemoryUsageBarrier::kWrittenRange:
+        offset = static_cast<VkDeviceSize>(written_range.first);
+        size = static_cast<VkDeviceSize>(written_range.second);
+        break;
+      default:
+        offset = 0;
+        size = VK_WHOLE_SIZE;
+        last_usage_ = usage;
+        break;
     }
     command_processor_.PushBufferMemoryBarrier(
-        buffer_, offset, size, src_stage_mask, dst_stage_mask, src_access_mask, dst_access_mask,
+        buffer_, offset, size, src.stage_mask, dst.stage_mask, src.access_mask, dst.access_mask,
         VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, false);
   }
   last_written_range_ = written_range;
@@ -346,7 +353,6 @@ bool VulkanSharedMemory::UploadByteRanges(
 }
 
 bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges) {
-  REX_PROFILE_SCOPE("gpu");
   if (upload_page_ranges.empty()) {
     return true;
   }
@@ -361,6 +367,8 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
     command_processor_.SubmitBarriers(true);
   }
   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
+  REX_PROFILE_SCOPE("Shared memory upload");
+  REX_PROFILE_GPU_SCOPE(command_buffer.GetProfileZones(), "Shared memory upload");
   u64 submission_current = command_processor_.GetCurrentSubmission();
   bool successful = true;
   upload_regions_.clear();
@@ -464,51 +472,20 @@ void VulkanSharedMemory::EndHoistedUpload(
 }
 
 void VulkanSharedMemory::WriteUsageBarrier(Usage from, Usage to) {
-  VkPipelineStageFlags src_stage_mask, dst_stage_mask;
-  VkAccessFlags src_access_mask, dst_access_mask;
-  GetUsageMasks(from, src_stage_mask, src_access_mask);
-  GetUsageMasks(to, dst_stage_mask, dst_access_mask);
+  SharedMemoryUsageMasks src = GetSharedMemoryUsageMasks(from, guest_shader_pipeline_stages_);
+  SharedMemoryUsageMasks dst = GetSharedMemoryUsageMasks(to, guest_shader_pipeline_stages_);
   VkBufferMemoryBarrier barrier;
   barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
   barrier.pNext = nullptr;
-  barrier.srcAccessMask = src_access_mask;
-  barrier.dstAccessMask = dst_access_mask;
+  barrier.srcAccessMask = src.access_mask;
+  barrier.dstAccessMask = dst.access_mask;
   barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   barrier.buffer = buffer_;
   barrier.offset = 0;
   barrier.size = VK_WHOLE_SIZE;
   command_processor_.GetDeferredCommandBuffer().CmdVkPipelineBarrier(
-      src_stage_mask, dst_stage_mask, 0, 0, nullptr, 1, &barrier, 0, nullptr);
-}
-
-void VulkanSharedMemory::GetUsageMasks(Usage usage, VkPipelineStageFlags& stage_mask,
-                                       VkAccessFlags& access_mask) const {
-  switch (usage) {
-    case Usage::kComputeWrite:
-      stage_mask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-      access_mask = VK_ACCESS_SHADER_READ_BIT;
-      return;
-    case Usage::kTransferDestination:
-      stage_mask = VK_PIPELINE_STAGE_TRANSFER_BIT;
-      access_mask = VK_ACCESS_TRANSFER_WRITE_BIT;
-      return;
-    default:
-      break;
-  }
-  stage_mask = VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | guest_shader_pipeline_stages_;
-  access_mask = VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
-  switch (usage) {
-    case Usage::kRead:
-      stage_mask |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
-      access_mask |= VK_ACCESS_TRANSFER_READ_BIT;
-      break;
-    case Usage::kGuestDrawReadWrite:
-      access_mask |= VK_ACCESS_SHADER_WRITE_BIT;
-      break;
-    default:
-      REX_UNHANDLED_CASE(usage);
-  }
+      src.stage_mask, dst.stage_mask, 0, 0, nullptr, 1, &barrier, 0, nullptr);
 }
 
 }  // namespace rex::gpu::vulkan

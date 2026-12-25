@@ -29,7 +29,7 @@ endif ()
 
 project(
   ReXGlue
-  VERSION 0.15.0
+  VERSION 0.16.0
   LANGUAGES ${REXGLUE_LANGUAGES}
   DESCRIPTION "Xbox 360 Recompilation SDK"
 )
@@ -213,6 +213,12 @@ if (WIN32)
   else ()
     message(FATAL_ERROR "Unsupported Windows architecture: ${REX_TARGET_PROCESSOR}")
   endif ()
+elseif (ANDROID)
+  if (REX_TARGET_PROCESSOR MATCHES "aarch64|ARM64|arm64")
+    set(REX_PLATFORM "android-arm64")
+  else ()
+    message(FATAL_ERROR "Unsupported Android architecture: ${REX_TARGET_PROCESSOR}")
+  endif ()
 elseif (UNIX AND NOT APPLE)
   if (REX_TARGET_PROCESSOR MATCHES "AMD64|x86_64")
     set(REX_PLATFORM "linux-amd64")
@@ -239,6 +245,7 @@ add_compile_definitions(REXGLUE_BUILD_CONFIG="$<CONFIG>")
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rex_pch.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rex_header_set.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_folders.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_shaders.cmake)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rex_version.cmake)
 rex_resolve_version(
@@ -351,6 +358,7 @@ add_subdirectory(src/xam)
 add_subdirectory(src/xbdm)
 add_subdirectory(src/app)
 add_subdirectory(src/codegen)
+add_subdirectory(src/shadergen)
 add_subdirectory(src/rexglue)
 if (MINGW)
   # LARecomp branch. The libraries that MSVC's default list covers and the MinGW driver's (kernel32,
