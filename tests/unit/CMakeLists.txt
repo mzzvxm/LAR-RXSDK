@@ -6,6 +6,8 @@ file(
   CONFIGURE_DEPENDS "*_test.cpp"
 )
 list(FILTER _rex_unit_test_sources EXCLUDE REGEX "^(gpu/d3d12|kernel/cross_module)/")
+# These two are programs of their own, further down.
+list(FILTER _rex_unit_test_sources EXCLUDE REGEX "^ppc/vmx_(fast_path|store_ordering)_test[.]cpp$")
 list(
   APPEND
   _rex_unit_test_sources
