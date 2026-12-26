@@ -172,6 +172,27 @@ REX_TEST_CASE("A pixel shader modification edit reaches the DXBC translation", "
         rex::test::CountOpcode(generic, rex::gpu::dxbc::Opcode::kMul) + 1);
 }
 
+// MIN and MAX blending take the source alpha in the shader. Color and alpha each add one multiply.
+REX_TEST_CASE("The DXBC translator applies each source alpha premultiplication once", "[gpu]") {
+  XenosOwner settings;
+  const std::vector<u32> ucode = rex::test::BuildTrivialPixelUcode();
+  auto count_multiplies = [&](u32 color, u32 alpha) {
+    const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(
+        rex::test::TranslateDXBC(ucode, rex::xenos::ShaderType::kPixel, false, settings,
+                                 rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
+                                 [&](rex::gpu::DXBCShaderTranslator::Modification& modification) {
+                                   modification.pixel_rtv.premultiply_color_by_source_alpha = color;
+                                   modification.pixel_rtv.premultiply_alpha_by_source_alpha = alpha;
+                                 }));
+    REQUIRE(stats.found);
+    return rex::test::CountOpcode(stats, rex::gpu::dxbc::Opcode::kMul);
+  };
+  const auto plain = count_multiplies(0, 0);
+  CHECK(count_multiplies(1, 0) == plain + 1);
+  CHECK(count_multiplies(0, 1) == plain + 1);
+  CHECK(count_multiplies(1, 1) == plain + 2);
+}
+
 REX_TEST_CASE("The DXBC translator stores a scalar eA write with the vector eA", "[gpu]") {
   using rex::test::SecondMemExportStream;
   XenosOwner settings;
