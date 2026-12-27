@@ -113,6 +113,7 @@ class FakeRelay {
   }
 
   std::string Address() const { return "127.0.0.1:" + std::to_string(port_); }
+  uint16_t port() const { return port_; }
 
   size_t Count(mo::MsgType type) { return Count(static_cast<uint8_t>(type)); }
 
@@ -1485,4 +1486,131 @@ REX_TEST_CASE("Online client: an unknown-player report waits for the players' pa
   REQUIRE(WaitFor([&] { return relay.Ports().size() == 2; }, 2000ms));
   // The new connection was given another address: the client takes it.
   CHECK(WaitFor([&] { return client.virtual_ip() == 0x0A800001; }));
+}
+
+namespace {
+
+// The two ports a title gives a server: the configured one first, and one more.
+rex::xam::ServerPorts g_ports;
+struct PortReport {
+  uint16_t port;
+  bool in_use;
+};
+std::mutex g_reports_mutex;
+std::vector<PortReport> g_reports;
+
+rex::xam::ServerPorts ChooseTestPorts(const char*, uint16_t) {
+  return g_ports;
+}
+
+void TakePortReport(const char*, uint16_t port, bool in_use) {
+  std::lock_guard<std::mutex> lock(g_reports_mutex);
+  g_reports.push_back({port, in_use});
+}
+
+std::vector<PortReport> Reports() {
+  std::lock_guard<std::mutex> lock(g_reports_mutex);
+  return g_reports;
+}
+
+struct PortsScope {
+  PortsScope(const FakeRelay& first, const FakeRelay& second, uint32_t after_ms) {
+    g_ports = {first.port(), second.port(), after_ms};
+    {
+      std::lock_guard<std::mutex> lock(g_reports_mutex);
+      g_reports.clear();
+    }
+    rex::xam::SetServerPorts(&ChooseTestPorts, &TakePortReport);
+  }
+  ~PortsScope() { rex::xam::SetServerPorts(nullptr, nullptr); }
+};
+
+}  // namespace
+
+REX_TEST_CASE("Online client: a first port that answers is the only one asked", "[xam][online]") {
+  ClientScope scope;
+  FakeRelay first(0x0A000001, true);
+  FakeRelay second(0x0A000001, true);
+  PortsScope ports(first, second, 300);
+  auto& client = OnlineClient::Get();
+  PointAt(first);
+  client.EnsureStarted();
+  REQUIRE(WaitFor([&] { return client.server_online(); }));
+  std::this_thread::sleep_for(800ms);
+  CHECK(second.Ports().empty());
+  REQUIRE(Reports().size() == 1);
+  CHECK(Reports()[0].port == first.port());
+  CHECK(Reports()[0].in_use);
+}
+
+REX_TEST_CASE("Online client: a silent first port is left for the second", "[xam][online]") {
+  ClientScope scope;
+  FakeRelay first(0x0A000001, false);
+  FakeRelay second(0x0A000001, true);
+  PortsScope ports(first, second, 300);
+  auto& client = OnlineClient::Get();
+  PointAt(first);
+  client.EnsureStarted();
+  CHECK(second.Ports().empty());
+  REQUIRE(WaitFor([&] { return client.server_online(); }));
+  CHECK(client.virtual_ip() == 0x0A000001);
+  REQUIRE(!Reports().empty());
+  CHECK(Reports()[0].port == second.port());
+  CHECK(Reports()[0].in_use);
+  // The heartbeats go where the answer came from.
+  CHECK(WaitFor([&] { return second.Count(mo::MsgType::kHeartbeat) > 0; }, 7000ms));
+  CHECK(second.LastSession(mo::MsgType::kHeartbeat) == client.session_id());
+}
+
+REX_TEST_CASE("Online client: a first port that answers late still wins over a silent second",
+              "[xam][online]") {
+  ClientScope scope;
+  FakeRelay first(0x0A000001, true);
+  FakeRelay second(0x0A000001, false);
+  first.Mute(true);
+  PortsScope ports(first, second, 300);
+  auto& client = OnlineClient::Get();
+  PointAt(first);
+  client.EnsureStarted();
+  REQUIRE(WaitFor([&] { return second.Count(mo::MsgType::kRegister) > 0; }));
+  CHECK(!client.server_online());
+  first.Mute(false);
+  client.Reprobe();
+  REQUIRE(WaitFor([&] { return client.server_online(); }));
+  CHECK(Reports()[0].port == first.port());
+  const size_t before = second.Count(mo::MsgType::kRegister);
+  client.Reprobe();
+  std::this_thread::sleep_for(200ms);
+  CHECK(second.Count(mo::MsgType::kRegister) == before);
+}
+
+REX_TEST_CASE("Online client: two ports asked at once, the other answer is reported",
+              "[xam][online]") {
+  ClientScope scope;
+  FakeRelay first(0x0A000001, true);
+  FakeRelay second(0x0A000001, true);
+  PortsScope ports(first, second, 0);
+  auto& client = OnlineClient::Get();
+  PointAt(first);
+  client.EnsureStarted();
+  REQUIRE(WaitFor([&] { return Reports().size() == 2; }));
+  const std::vector<PortReport> reports = Reports();
+  CHECK(reports[0].in_use);
+  CHECK(!reports[1].in_use);
+  CHECK(reports[0].port != reports[1].port);
+  CHECK(client.server_online());
+}
+
+REX_TEST_CASE("Online client: two silent ports leave the server offline", "[xam][online]") {
+  ClientScope scope;
+  FakeRelay first(0x0A000001, false);
+  FakeRelay second(0x0A000001, false);
+  PortsScope ports(first, second, 300);
+  auto& client = OnlineClient::Get();
+  PointAt(first);
+  client.EnsureStarted();
+  REQUIRE(WaitFor([&] { return second.Count(mo::MsgType::kRegister) > 0; }));
+  std::this_thread::sleep_for(800ms);
+  CHECK(!client.server_online());
+  CHECK(Reports().empty());
 }

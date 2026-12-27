@@ -22,6 +22,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if REX_PLATFORM_WIN32
@@ -125,6 +126,11 @@ constexpr uint32_t kQuietFirstGapMs = 1000;
 constexpr uint32_t kQuietMaxGapMs = 5000;  // the heartbeat period: no faster than normal once backed off
 // How long a failed name lookup is left alone before the next ask tries again.
 constexpr uint32_t kLookupRetryMs = 5000;
+// How long the port that lost is still listened to.
+constexpr uint32_t kOtherLingerMs = 3000;
+
+std::atomic<ServerPortChooser> g_port_chooser{nullptr};
+std::atomic<ServerPortAnswered> g_port_answered{nullptr};
 
 std::atomic<HostResolver> g_resolver{nullptr};
 
@@ -142,6 +148,11 @@ bool DefaultResolve(const char* host, uint32_t* out) {
 }
 
 }  // namespace
+
+void SetServerPorts(ServerPortChooser chooser, ServerPortAnswered answered) {
+  g_port_chooser.store(chooser);
+  g_port_answered.store(answered);
+}
 
 void SetHostResolver(HostResolver resolver) {
   g_resolver.store(resolver);
@@ -197,8 +208,12 @@ void OnlineClient::Reconnect() {
   connected_ms_ = NowMs();
   quiet_since_ms_ = 0;
   next_requiet_ms_ = 0;
+  // Both ports again: the path to the one in use may be what has gone.
+  const uint16_t kept = server_port_;
+  ChoosePorts();
   rex::platform::Socket sock;
-  if (!stop_event_ || !OpenControlSocket(sock, *stop_event_)) {
+  if (!stop_event_ || !OpenControlSocket(sock, *stop_event_, server_port_)) {
+    server_port_ = kept;
     return;  // the old one stays; asked again after the gap
   }
   REXXAM_WARN("[mcla-online] {}; connecting again with a new socket", why);
@@ -209,8 +224,93 @@ void OnlineClient::Reconnect() {
   SendRegister(hosting_);
 }
 
-bool OnlineClient::OpenControlSocket(rex::platform::Socket& out,
-                                     rex::platform::Event& stop_event) const {
+void OnlineClient::ChoosePorts() {
+  ServerPorts ports{configured_port_, 0, 0};
+  if (ServerPortChooser choose = g_port_chooser.load()) {
+    ports = choose(server_host_.c_str(), configured_port_);
+  }
+  server_port_ = ports.first;
+  other_sock_ = rex::platform::Socket();
+  other_port_ = 0;
+  second_due_port_ = ports.second;
+  second_due_ms_ = NowMs() + ports.second_after_ms;
+  port_decided_ = false;
+}
+
+void OnlineClient::PrimaryAnswered() {
+  if (port_decided_) {
+    return;
+  }
+  port_decided_ = true;
+  second_due_port_ = 0;
+  if (ServerPortAnswered answered = g_port_answered.load()) {
+    answered(server_host_.c_str(), server_port_, true);
+  }
+  if (other_sock_.IsValid()) {
+    other_until_ms_ = NowMs() + kOtherLingerMs;
+    // The server may have heard the other one last.
+    SendRegister(hosting_);
+  }
+}
+
+void OnlineClient::OtherDatagram(const uint8_t* data, i32 size) {
+  MsgHeader header;
+  if (size < static_cast<i32>(sizeof(RegisterMsg))) {
+    return;
+  }
+  std::memcpy(&header, data, sizeof(header));
+  if (header.magic != kMagic || header.version != kProtocolVersion ||
+      static_cast<MsgType>(header.type) != MsgType::kRegisterAck) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!other_sock_.IsValid()) {
+    return;
+  }
+  ServerPortAnswered answered = g_port_answered.load();
+  if (port_decided_) {
+    if (answered) {
+      answered(server_host_.c_str(), other_port_, false);
+    }
+    other_sock_ = rex::platform::Socket();
+    return;
+  }
+  // It answered first: it is the connection from here on.
+  std::swap(control_sock_, other_sock_);
+  std::swap(server_port_, other_port_);
+  port_decided_ = true;
+  second_due_port_ = 0;
+  other_until_ms_ = NowMs() + kOtherLingerMs;
+  REXXAM_INFO("[mcla-online] the server answers on port {}", server_port_);
+  if (answered) {
+    answered(server_host_.c_str(), server_port_, true);
+  }
+  last_rx_ms_.store(NowMs());
+  RegisterMsg message;
+  std::memcpy(&message, data, sizeof(message));
+  OnRegisterAck(message);
+  SendRegister(hosting_);
+}
+
+void OnlineClient::OnRegisterAck(const RegisterMsg& message) {
+  server_online_ = true;
+  connection_checked_ = true;
+  const uint32_t vip = message.session.virtual_ip;
+  if (virtual_ip_ == 0) {
+    virtual_ip_ = vip;
+    REXXAM_INFO("[mcla-online] assigned virtual ip {}.{}.{}.{}", (virtual_ip_ >> 24) & 0xFF,
+                (virtual_ip_ >> 16) & 0xFF, (virtual_ip_ >> 8) & 0xFF, virtual_ip_ & 0xFF);
+  } else if (vip != 0 && vip != virtual_ip_) {
+    // The server relays under the new one whatever this client says.
+    virtual_ip_ = vip;
+    REXXAM_WARN("[mcla-online] the server gave this game a new virtual ip {}.{}.{}.{}; if "
+                "other players cannot be joined, restart the game",
+                (vip >> 24) & 0xFF, (vip >> 16) & 0xFF, (vip >> 8) & 0xFF, vip & 0xFF);
+  }
+}
+
+bool OnlineClient::OpenControlSocket(rex::platform::Socket& out, rex::platform::Event& stop_event,
+                                     uint16_t port) const {
   rex::platform::Socket sock = rex::platform::Socket::Create(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
   if (!sock.IsValid()) {
     REXXAM_ERROR("[mcla-online] control socket() failed: {}", rex::platform::GetSocketError());
@@ -235,7 +335,7 @@ bool OnlineClient::OpenControlSocket(rex::platform::Socket& out,
 #endif
   sockaddr_in srv{};
   srv.sin_family = AF_INET;
-  srv.sin_port = htons(server_port_);
+  srv.sin_port = htons(port);
   srv.sin_addr.s_addr = server_addr_;
   if (sock.Connect(reinterpret_cast<sockaddr*>(&srv), sizeof(srv)) != 0) {
     REXXAM_ERROR("[mcla-online] control connect() failed: {}", rex::platform::GetSocketError());
@@ -429,7 +529,9 @@ void OnlineClient::EnsureStarted() {
     sessions_.clear();
     sessions_ready_ = false;
     server_addr_ = server_addr;
-    server_port_ = port;
+    server_host_ = host;
+    configured_port_ = port;
+    ChoosePorts();
     REXXAM_INFO("[mcla-online] server {}:{}", host, port);
     auto stop_event = rex::platform::Event::CreateManualResetEvent(false);
     if (!stop_event) {
@@ -437,7 +539,7 @@ void OnlineClient::EnsureStarted() {
       return;
     }
     rex::platform::Socket sock;
-    if (!OpenControlSocket(sock, *stop_event)) {
+    if (!OpenControlSocket(sock, *stop_event, server_port_)) {
       return;
     }
     control_sock_ = std::move(sock);
@@ -491,6 +593,7 @@ void OnlineClient::ShutdownLocked() {
   }
   std::lock_guard<std::mutex> lock(mutex_);
   control_sock_ = rex::platform::Socket();
+  other_sock_ = rex::platform::Socket();
   stop_event_.reset();
   started_ = false;
 }
@@ -639,12 +742,22 @@ void OnlineClient::SendRegister(bool is_host) {
   SendRaw(&msg, sizeof(msg));
 }
 
+void OnlineClient::SendRegisterOn(const rex::platform::Socket& socket, bool is_host) {
+  RegisterMsg msg{};
+  FillHeader(msg.hdr, MsgType::kRegister);
+  FillSession(msg.session, is_host);
+  socket.Send(&msg, sizeof(msg), 0);
+}
+
 void OnlineClient::Reprobe() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (!started_ || !control_sock_.IsValid()) {
     return;
   }
   SendRegister(hosting_);
+  if (!port_decided_ && other_sock_.IsValid()) {
+    SendRegisterOn(other_sock_, hosting_);
+  }
 }
 
 void OnlineClient::OnBind(SocketObject* match_socket, uint16_t port, bool explicit_port,
@@ -795,7 +908,9 @@ void OnlineClient::RecvLoop() {
   uint8_t buf[sizeof(RelayMsg) + kMaxInner + 64];
   while (run_.load()) {
     rex::platform::SocketHandle handle = rex::platform::kInvalidSocket;
+    rex::platform::SocketHandle other = rex::platform::kInvalidSocket;
     rex::platform::Event* stop_event = nullptr;
+    uint32_t wait_ms = 500;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (reconnect_why_) {
@@ -804,12 +919,37 @@ void OnlineClient::RecvLoop() {
       if (!control_sock_.IsValid() || !stop_event_) {
         break;
       }
+      if (second_due_port_) {
+        const int32_t left = static_cast<int32_t>(second_due_ms_ - NowMs());
+        if (left > 0) {
+          wait_ms = std::min(wait_ms, static_cast<uint32_t>(left));
+        } else {
+          rex::platform::Socket sock;
+          if (OpenControlSocket(sock, *stop_event_, second_due_port_)) {
+            REXXAM_INFO("[mcla-online] asking the server on port {} too", second_due_port_);
+            other_sock_ = std::move(sock);
+            other_port_ = second_due_port_;
+            SendRegisterOn(other_sock_, hosting_);
+          }
+          second_due_port_ = 0;
+        }
+      }
+      if (other_sock_.IsValid() && port_decided_ &&
+          static_cast<int32_t>(NowMs() - other_until_ms_) >= 0) {
+        other_sock_ = rex::platform::Socket();
+      }
       handle = control_sock_.GetHandle();
+      if (other_sock_.IsValid()) {
+        other = other_sock_.GetHandle();
+      }
       stop_event = stop_event_.get();
     }
-    const rex::platform::SocketWait wait{handle, stop_event, rex::platform::SocketReady::kRead};
-    const rex::platform::WaitResult waited =
-        rex::platform::WaitSockets({&wait, 1}, false, std::chrono::milliseconds(500));
+    const rex::platform::SocketWait waits[2] = {
+        {handle, stop_event, rex::platform::SocketReady::kRead},
+        {other, stop_event, rex::platform::SocketReady::kRead}};
+    const rex::platform::WaitResult waited = rex::platform::WaitSockets(
+        {waits, other == rex::platform::kInvalidSocket ? size_t{1} : size_t{2}}, false,
+        std::chrono::milliseconds(wait_ms));
     if (!run_.load()) {
       break;
     }
@@ -850,20 +990,8 @@ void OnlineClient::RecvLoop() {
             RegisterMsg message;
             std::memcpy(&message, buf, sizeof(message));
             std::lock_guard<std::mutex> lock(mutex_);
-            server_online_ = true;
-            connection_checked_ = true;
-            const uint32_t vip = message.session.virtual_ip;
-            if (virtual_ip_ == 0) {
-              virtual_ip_ = vip;
-              REXXAM_INFO("[mcla-online] assigned virtual ip {}.{}.{}.{}", (virtual_ip_ >> 24) & 0xFF,
-                          (virtual_ip_ >> 16) & 0xFF, (virtual_ip_ >> 8) & 0xFF, virtual_ip_ & 0xFF);
-            } else if (vip != 0 && vip != virtual_ip_) {
-              // The server relays under the new one whatever this client says.
-              virtual_ip_ = vip;
-              REXXAM_WARN("[mcla-online] the server gave this game a new virtual ip {}.{}.{}.{}; if "
-                          "other players cannot be joined, restart the game",
-                          (vip >> 24) & 0xFF, (vip >> 16) & 0xFF, (vip >> 8) & 0xFF, vip & 0xFF);
-            }
+            PrimaryAnswered();
+            OnRegisterAck(message);
           }
           break;
         }
@@ -943,6 +1071,14 @@ void OnlineClient::RecvLoop() {
           }
           break;
       }
+    }
+    // Only this thread replaces other_sock_ while it runs, as with control_sock_.
+    while (run_.load() && other_sock_.IsValid()) {
+      const i32 received = other_sock_.Recv(buf, static_cast<i32>(sizeof(buf)), 0);
+      if (received < 0) {
+        break;
+      }
+      OtherDatagram(buf, received);
     }
   }
 }

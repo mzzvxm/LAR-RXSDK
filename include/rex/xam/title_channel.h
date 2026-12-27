@@ -79,4 +79,22 @@ REX_XAM_API void SetRelayTrailer(RelayTrailer trailer);
 using HostResolver = bool (*)(const char* host, uint32_t* ipv4_network_order);
 REX_XAM_API void SetHostResolver(HostResolver resolver);
 
+// A second UDP port some servers also answer on, for networks that drop the
+// first. `first` is asked at once; `second` (0: there is none) is asked as well
+// when `first` has given no answer for `second_after_ms`. The client stays on
+// whichever answers first.
+struct ServerPorts {
+  uint16_t first = 0;
+  uint16_t second = 0;
+  uint32_t second_after_ms = 0;
+};
+// Which ports to try for the configured server, `port` being the configured one.
+using ServerPortChooser = ServerPorts (*)(const char* host, uint16_t port);
+// A port answered. `in_use`: the client stays on it. False: the other one had
+// already answered.
+using ServerPortAnswered = void (*)(const char* host, uint16_t port, bool in_use);
+// Both run while the client holds its lock: they must be quick and must not call
+// back into it. nullptr, the default, asks the configured port alone.
+REX_XAM_API void SetServerPorts(ServerPortChooser chooser, ServerPortAnswered answered);
+
 }  // namespace rex::xam
