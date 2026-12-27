@@ -157,6 +157,48 @@ REX_TEST_CASE("An earlier timer queued later wakes the dispatch thread", "[base]
   REQUIRE(WaitFor([&] { return calls.load() == 1; }, 500ms));
 }
 
+REX_TEST_CASE("A 1 ms timer ticks without keeping the thread busy", "[base][timer_queue]") {
+  QueueReset reset;
+  constexpr int kTicks = 1000;
+  std::atomic<int> calls{0};
+  std::atomic<bool> early{false};
+  std::atomic<bool> measured{false};
+  std::chrono::milliseconds cpu_before{0};
+  std::chrono::milliseconds cpu_after{0};
+  const auto start = Clock::now() + 10ms;
+  auto item = rex::platform::QueueTimerRecurring(
+      [&](void*) {
+        const int tick = calls.fetch_add(1);
+        if (Clock::now() < start + tick * 1ms) {
+          early.store(true);
+        }
+        if (tick == 0) {
+          cpu_before = rex::platform::GetCurrentThreadCPUTime();
+        } else if (tick == kTicks) {
+          cpu_after = rex::platform::GetCurrentThreadCPUTime();
+          measured.store(true);
+        }
+      },
+      nullptr, start, 1ms);
+  REQUIRE(WaitFor([&] { return measured.load(); }, 10000ms));
+  CHECK_FALSE(early.load());
+  // A thread that spins between ticks uses nearly all of the second the ticks take.
+  CHECK(cpu_after - cpu_before < 400ms);
+}
+
+REX_TEST_CASE("Disarm while the thread sleeps prevents the call", "[base][timer_queue]") {
+  QueueReset reset;
+  std::atomic<int> calls{0};
+  auto item = rex::platform::QueueTimerRecurring([&](void*) { calls.fetch_add(1); }, nullptr,
+                                                 Clock::now() + 100ms, 100ms);
+  std::this_thread::sleep_for(20ms);
+  auto locked = item.lock();
+  REQUIRE(locked);
+  locked->Disarm();
+  REQUIRE(WaitForSentinel(Clock::now() + 150ms));
+  CHECK(calls.load() == 0);
+}
+
 REX_TEST_CASE("Shutdown returns with pending timers", "[base][timer_queue]") {
   QueueReset reset;
   auto item = rex::platform::QueueTimerOnce([](void*) {}, nullptr, Clock::now() + 1h);

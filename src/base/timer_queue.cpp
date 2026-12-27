@@ -23,9 +23,77 @@
 
 #include "base/timer_queue_state.h"
 
+#if REX_PLATFORM_WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace rex::platform {
 
 using WaitItem = TimerQueueWaitItem;
+
+namespace {
+
+#if REX_PLATFORM_WIN32
+
+// Sleeps the queue thread until a due time or Notify(). The standard condition variable can't do
+// this here: libc++ waits in whole milliseconds and rounds down, so a wait shorter than 1 ms
+// returns at once and a 1 ms timer keeps a processor core busy.
+class QueueWait {
+ public:
+  QueueWait()
+      : wake_(CreateEventW(nullptr, FALSE, FALSE, nullptr)),
+        timer_(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                      TIMER_ALL_ACCESS)) {
+    // Windows before version 1803 has no high-resolution timers.
+    if (!timer_) {
+      timer_ = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+    }
+    REX_ASSERT(wake_ != nullptr && timer_ != nullptr);
+  }
+
+  ~QueueWait() {
+    CloseHandle(timer_);
+    CloseHandle(wake_);
+  }
+
+  QueueWait(const QueueWait&) = delete;
+  QueueWait& operator=(const QueueWait&) = delete;
+
+  // A call made while the queue thread is not waiting ends its next wait.
+  void Notify() { SetEvent(wake_); }
+
+  void Wait() { WaitForSingleObject(wake_, INFINITE); }
+
+  void WaitUntil(WaitItem::clock::time_point due) {
+    const auto remaining = due - WaitItem::clock::now();
+    if (remaining <= WaitItem::clock::duration::zero()) {
+      return;
+    }
+    // Negative means relative to now, in 100 ns units.
+    LARGE_INTEGER relative;
+    relative.QuadPart = -std::chrono::ceil<rex::HundredNanoseconds>(remaining).count();
+    if (!SetWaitableTimer(timer_, &relative, 0, nullptr, nullptr, FALSE)) {
+      WaitForSingleObject(wake_, 1);
+      return;
+    }
+    const HANDLE handles[] = {wake_, timer_};
+    WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+  }
+
+ private:
+  HANDLE wake_;
+  HANDLE timer_;
+};
+
+#endif  // REX_PLATFORM_WIN32
+
+}  // namespace
 
 class TimerQueue {
  public:
@@ -39,6 +107,12 @@ class TimerQueue {
   }
 
   void TimerThreadMain(const std::stop_token& stop_token) {
+#if REX_PLATFORM_WIN32
+    const std::stop_callback wake_on_stop(stop_token, [this] { wait_.Notify(); });
+    // The thread sleeps between ticks, so on a busy system it has to run ahead of the threads that
+    // are using the processors or each tick waits for one of their time slices to end.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+#endif
     const auto comp = [](const std::shared_ptr<WaitItem>& left,
                          const std::shared_ptr<WaitItem>& right) {
       return left->due_ < right->due_;
@@ -46,6 +120,24 @@ class TimerQueue {
 
     while (!stop_token.stop_requested()) {
       std::vector<std::shared_ptr<WaitItem>> arrived;
+#if REX_PLATFORM_WIN32
+      bool has_new = false;
+      {
+        std::lock_guard lock(mutex_);
+        has_new = !pending_.empty();
+      }
+      if (!has_new) {
+        if (wait_queue_.empty()) {
+          wait_.Wait();
+        } else {
+          wait_.WaitUntil(wait_queue_.front()->due_);
+        }
+      }
+      {
+        std::lock_guard lock(mutex_);
+        arrived.swap(pending_);
+      }
+#else
       {
         std::unique_lock lock(mutex_);
         const auto has_pending = [this] { return !pending_.empty(); };
@@ -56,6 +148,7 @@ class TimerQueue {
         }
         arrived.swap(pending_);
       }
+#endif
 
       if (!arrived.empty()) {
         std::forward_list<std::shared_ptr<WaitItem>> wait_items(
@@ -102,7 +195,11 @@ class TimerQueue {
       std::lock_guard lock(mutex_);
       pending_.push_back(std::move(wait_item));
     }
+#if REX_PLATFORM_WIN32
+    wait_.Notify();
+#else
     wake_.notify_one();
+#endif
     return wait_item_weak;
   }
 
@@ -110,7 +207,11 @@ class TimerQueue {
 
  private:
   std::mutex mutex_;
+#if REX_PLATFORM_WIN32
+  QueueWait wait_;
+#else
   std::condition_variable_any wake_;
+#endif
   std::vector<std::shared_ptr<WaitItem>> pending_;
   std::forward_list<std::shared_ptr<WaitItem>> wait_queue_;
   std::jthread dispatch_thread_;
