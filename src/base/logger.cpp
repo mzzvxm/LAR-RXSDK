@@ -28,6 +28,7 @@
 
 #include <rex/string/text.h>
 #include <rex/logging/log_category.h>
+#include <rex/logging/user_path.h>
 #include <rex/platform/lock_order.h>
 #include <rex/platform/thread.h>
 #include <rex/settings_registry.h>
@@ -687,10 +688,19 @@ void Logger::State::Replay(spdlog::sinks::sink& sink, bool notice) {
 void Logger::State::Dispatch(const spdlog::details::log_msg& message, u64 message_sequence) {
   std::lock_guard lock(sinks_mutex);
   const log::InSinks in_sinks;
-  Keep(log::ToMessage(message, message_sequence));
+  // Every line passes here before it is kept or written, so this is where the user's folders go.
+  const log::PathRedactor& redactor = log::UserPathRedactor();
+  spdlog::details::log_msg line = message;
+  const std::string_view text(message.payload.data(), message.payload.size());
+  if (redactor.Contains(text)) {
+    redacted.resize(redactor.Bound(text.size()));
+    redacted.resize(redactor.Apply(text, redacted.data(), redacted.size()));
+    line.payload = redacted;
+  }
+  Keep(log::ToMessage(line, message_sequence));
   dispatch_sequence = message_sequence;
   for (const auto& sink : sinks) {
-    log::SafeLog(*sink, message);
+    log::SafeLog(*sink, line);
   }
 }
 
@@ -726,7 +736,13 @@ bool Logger::State::TryWrite(const log::LogCategory& category, log::Level severi
     return false;
   }
   const log::InSinks in_sinks;
-  const spdlog::details::log_msg line = log::ToLogMessage(message);
+  spdlog::details::log_msg line = log::ToLogMessage(message);
+  // A crash report comes through here: nothing is built or allocated, and a long line is cut.
+  if (const log::PathRedactor* redactor = log::UserPathRedactorIfBuilt();
+      redactor && redactor->Contains(text)) {
+    const size_t size = redactor->Apply(text, crash_redacted.data(), crash_redacted.size());
+    line.payload = spdlog::string_view_t(crash_redacted.data(), size);
+  }
   dispatch_sequence = message.sequence;
   for (const auto& sink : sinks) {
     log::SafeLog(*sink, line);

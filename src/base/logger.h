@@ -158,6 +158,9 @@ struct Logger::State {
   std::string pattern;
   std::string rejected_pattern;
   u64 dispatch_sequence = 0;
+  // Line buffers for redaction, used under sinks_mutex.
+  std::string redacted;
+  std::array<char, 4096> crash_redacted{};
   std::atomic<int> crash_fd{-1};
   std::deque<log::CapturedMessage> kept;
   bool keeping = true;
