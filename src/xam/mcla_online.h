@@ -182,13 +182,22 @@ class OnlineClient {
   void HeartbeatLoop();
   void ShutdownLocked();
   // A new control socket to server_addr_, its waits woken by stop_event.
-  bool OpenControlSocket(rex::platform::Socket& out, rex::platform::Event& stop_event) const;
+  bool OpenControlSocket(rex::platform::Socket& out, rex::platform::Event& stop_event,
+                         uint16_t port) const;
+  // The ports of the next connection (rex::xam::SetServerPorts). mutex_ held, and
+  // the receive thread not running or the caller.
+  void ChoosePorts();
+  // The port in use answered, or (mutex_ held) the other one did and takes over.
+  void PrimaryAnswered();
+  void OtherDatagram(const uint8_t* data, i32 size);
+  void OnRegisterAck(const mclaonline::RegisterMsg& message);
   // Both with mutex_ held. The receive thread makes the exchange, being the
   // only user of the socket that does not take the lock.
   void RequestReconnect(const char* why);
   void Reconnect();
   void FillSession(mclaonline::SessionInfo& s, bool is_host) const;
   void SendRegister(bool is_host);
+  void SendRegisterOn(const rex::platform::Socket& socket, bool is_host);
   void SendQuery();
   // Sends one datagram on the control socket. The caller holds mutex_.
   bool SendRaw(const void* data, int len);
@@ -214,6 +223,17 @@ class OnlineClient {
   ReconnectTiming reconnect_timing_;
   uint32_t server_addr_ = 0;  // network order
   uint16_t server_port_ = 0;
+  // A server with two ports. other_sock_ is the second try, or afterwards the one
+  // that lost, still listened to for a while; like control_sock_ only the receive
+  // thread replaces it while it runs.
+  std::string server_host_;
+  uint16_t configured_port_ = 0;
+  rex::platform::Socket other_sock_;
+  uint16_t other_port_ = 0;
+  uint16_t second_due_port_ = 0;  // still to be tried, 0 = none
+  uint32_t second_due_ms_ = 0;
+  bool port_decided_ = false;
+  uint32_t other_until_ms_ = 0;  // when the losing socket is closed
   uint32_t quiet_since_ms_ = 0;    // when the quiet was noticed, 0 = the server answers
   uint32_t connected_ms_ = 0;      // the last connect
   uint32_t delivered_ms_ = 0;      // the last relayed packet, 0 = none yet
