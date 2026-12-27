@@ -803,6 +803,66 @@ REX_TEST_CASE("Online client: a relay send carries its destination, port and pay
   CHECK(std::memcmp(messages[1].bytes.data() + sizeof(message), large.data(), mo::kMaxInner) == 0);
 }
 
+REX_TEST_CASE("Online client: the title may add bytes behind a relayed datagram",
+              "[xam][online]") {
+  ClientScope scope;
+  FakeRelay relay(0x0A000009, true);
+  auto& client = OnlineClient::Get();
+
+  PointAt(relay);
+  client.EnsureStarted();
+  REQUIRE(WaitFor([&] { return client.server_online(); }));
+
+  static uint32_t seen_vip = 0;
+  static uint16_t seen_port = 0;
+  static uint16_t seen_capacity = 0;
+  static int answer = 0;  // how many bytes longer the answer says the datagram is
+  struct Removed {
+    ~Removed() { rex::xam::SetRelayTrailer(nullptr); }
+  } removed;
+  rex::xam::SetRelayTrailer(
+      [](uint32_t vip, uint16_t port, uint8_t* data, uint16_t len, uint16_t capacity) -> uint16_t {
+        seen_vip = vip;
+        seen_port = port;
+        seen_capacity = capacity;
+        for (int i = 0; i < answer && len + i < capacity; ++i) {
+          data[len + i] = static_cast<uint8_t>(0xA0 + i);
+        }
+        return static_cast<uint16_t>(len + answer);
+      });
+
+  const uint8_t inner[] = {0x10, 0x20, 0x30};
+  size_t sent = 0;
+  const auto send = [&](const uint8_t* data, uint16_t len) {
+    client.SendRelay(0x0A000010, 1001, data, len);
+    ++sent;
+    REQUIRE(WaitFor([&] { return relay.Count(mo::MsgType::kRelay) == sent; }));
+    const auto messages = relay.Messages(mo::MsgType::kRelay);
+    mo::RelayMsg message{};
+    const auto& bytes = messages.back().bytes;
+    std::memcpy(&message, bytes.data(), sizeof(message));
+    REQUIRE(bytes.size() == sizeof(message) + message.inner_len);
+    return std::vector<uint8_t>(bytes.begin() + sizeof(message), bytes.end());
+  };
+
+  answer = 2;
+  CHECK(send(inner, sizeof(inner)) == std::vector<uint8_t>{0x10, 0x20, 0x30, 0xA0, 0xA1});
+  CHECK(seen_vip == 0x0A000010);
+  CHECK(seen_port == 1001);
+  CHECK(seen_capacity == mo::kMaxInner);
+
+  // An answer that is shorter than the datagram, or longer than the protocol carries, changes nothing.
+  answer = -1;
+  CHECK(send(inner, sizeof(inner)) == std::vector<uint8_t>{0x10, 0x20, 0x30});
+  const std::vector<uint8_t> full(mo::kMaxInner, 0x7E);
+  answer = 1;
+  CHECK(send(full.data(), static_cast<uint16_t>(full.size())) == full);
+
+  rex::xam::SetRelayTrailer(nullptr);
+  answer = 2;
+  CHECK(send(inner, sizeof(inner)) == std::vector<uint8_t>{0x10, 0x20, 0x30});
+}
+
 REX_TEST_CASE("Online client: SendTitleMessage sends types 50 to 59 with their body",
               "[xam][online]") {
   ClientScope scope;

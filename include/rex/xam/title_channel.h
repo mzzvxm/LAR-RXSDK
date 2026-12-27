@@ -58,6 +58,20 @@ REX_XAM_API RoomGateStatus GetRoomGateStatus();
 // thread.
 REX_XAM_API void ReportUnknownToServer();
 
+// Lets the title add bytes of its own behind a game datagram that is about to
+// go to the relay. `data` holds `len` bytes with room for `capacity`; the return
+// value is the new length, from len to capacity, and any other value leaves the
+// datagram as it was. The bytes already there must not be changed. The relay
+// forwards what it is given, so the game at the other end receives the added
+// bytes too: its title has to take them off, and only datagrams for games whose
+// title does that may be lengthened. dest_vip is 0 for a broadcast. Called on the
+// game's sending threads. nullptr, the default, sends every datagram unchanged.
+// Unlike SetTitleMessageHandler, a change does not wait for a call in progress:
+// the function and what it uses must stay valid.
+using RelayTrailer = uint16_t (*)(uint32_t dest_vip, uint16_t port, uint8_t* data, uint16_t len,
+                                  uint16_t capacity);
+REX_XAM_API void SetRelayTrailer(RelayTrailer trailer);
+
 // Resolves the server's name to an IPv4 address in network byte order; false when
 // it cannot, and the client asks again later. The default is getaddrinfo. The
 // client calls it on whichever thread made it connect, so a title that must not

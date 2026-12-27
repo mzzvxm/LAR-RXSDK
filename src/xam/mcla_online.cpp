@@ -47,6 +47,9 @@ bool RoomGateClosed(RoomIntent intent) {
          intent != RoomIntent::kProtectedActive;
 }
 
+// Read once per relayed send, on the game's threads.
+std::atomic<RelayTrailer> g_relay_trailer{nullptr};
+
 // The title's handler. Its own lock, held across the call, so a removal waits
 // for a call in progress.
 std::mutex g_title_mutex;
@@ -142,6 +145,10 @@ bool DefaultResolve(const char* host, uint32_t* out) {
 
 void SetHostResolver(HostResolver resolver) {
   g_resolver.store(resolver);
+}
+
+void SetRelayTrailer(RelayTrailer trailer) {
+  g_relay_trailer.store(trailer);
 }
 
 void SetTitleMessageHandler(TitleMessageHandler handler, void* context) {
@@ -761,11 +768,19 @@ void OnlineClient::SendRelay(uint32_t dest_vip, uint16_t port, const uint8_t* da
   FillHeader(msg.hdr, MsgType::kRelay);
   msg.addr = dest_vip;  // 0 = broadcast
   msg.src_port = port;  // unified deliver-to + source port
-  msg.inner_len = len;
-  std::memcpy(buf, &msg, sizeof(msg));
   if (len) {
     std::memcpy(buf + sizeof(RelayMsg), data, len);
   }
+  if (const RelayTrailer trailer = g_relay_trailer.load()) {
+    // The room past the datagram is sent as far as the title says, so it starts as zeros.
+    std::memset(buf + sizeof(RelayMsg) + len, 0, kMaxInner - len);
+    const uint16_t longer = trailer(dest_vip, port, buf + sizeof(RelayMsg), len, kMaxInner);
+    if (longer > len && longer <= kMaxInner) {
+      len = longer;
+    }
+  }
+  msg.inner_len = len;
+  std::memcpy(buf, &msg, sizeof(msg));
   std::lock_guard<std::mutex> lock(mutex_);
   if (!control_sock_.IsValid()) {
     return;
