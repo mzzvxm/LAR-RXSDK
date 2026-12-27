@@ -37,7 +37,6 @@ constexpr u32 kOutOfMemory = 0x8007000E;
 constexpr u32 kInvalidArg = 0x80070057;
 constexpr u32 kUnexpected = 0x8000FFFF;
 constexpr u32 kRange = 0x60000;
-constexpr u32 kDefaultWorkspace = 0x200000;
 constexpr u32 kBlock = 0x20000;
 
 /** Runs a body on a guest thread with a workspace heap of its own, of the given size. */
@@ -67,7 +66,7 @@ std::vector<u32> Fill(Caller& c, u32 size) {
   std::vector<u32> blocks;
   while (c.XAM("XamAlloc", {0x10000000, size, out}) == 0) {
     blocks.push_back(c.Load32(out));
-    CHECKED_ELSE(blocks.size() <= kDefaultWorkspace / 16) {
+    CHECKED_ELSE(blocks.size() <= 0x60000 / 16) {
       FAIL_CHECK("the check above failed");
       return blocks;
     }
@@ -83,9 +82,9 @@ void FreeAll(Caller& c, const std::vector<u32>& blocks) {
 
 }  // namespace
 
-REX_TEST_CASE("ResolveSize keeps 2 MB by default, at least 256 KB, in 16 KB steps",
+REX_TEST_CASE("ResolveSize keeps 384 KB by default, at least 256 KB, in 16 KB steps",
               "[kernel][workspace]") {
-  CHECK(WorkspaceHeap::ResolveSize(0) == kDefaultWorkspace);
+  CHECK(WorkspaceHeap::ResolveSize(0) == 0x60000);
   CHECK(WorkspaceHeap::ResolveSize(0x10000) == 0x40000);
   CHECK(WorkspaceHeap::ResolveSize(0x3FFFF) == 0x40000);
   CHECK(WorkspaceHeap::ResolveSize(0x40000) == 0x40000);
@@ -102,7 +101,7 @@ REX_TEST_CASE(
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
     auto& memory = *StateOf(c.GetRuntime()).GetAddressSpace();
-    CHECK(StateOf(c.GetRuntime()).GetWorkspace().GetSize() == kDefaultWorkspace);
+    CHECK(StateOf(c.GetRuntime()).GetWorkspace().GetSize() == 0x60000);
     const u32 used = memory.GetTitlePages();
     {
       auto second = WorkspaceHeap::Create(memory, 0x40000);
@@ -149,27 +148,27 @@ REX_TEST_CASE("XamFree of an address outside the workspace is ignored", "[kernel
   });
 }
 
-REX_TEST_CASE("Two 768 KB XamAlloc blocks fit the default workspace and a 640 KB block does not",
+REX_TEST_CASE("Two 128 KB XamAlloc blocks fit the default workspace and a 160 KB block does not",
               "[kernel][workspace]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 out = c.Alloc(4);
-    CHECKED_ELSE(c.XAM("XamAlloc", {0x10000000, 0xC0000, out}) == 0) {
+    CHECKED_ELSE(c.XAM("XamAlloc", {0x10000000, 0x20000, out}) == 0) {
       FAIL_CHECK("the check above failed");
       return;
     }
     const u32 first = c.Load32(out);
     CHECK(first != 0);
-    CHECKED_ELSE(c.XAM("XamAlloc", {0x10000000, 0xC0000, out}) == 0) {
+    CHECKED_ELSE(c.XAM("XamAlloc", {0x10000000, 0x20000, out}) == 0) {
       FAIL_CHECK("the check above failed");
       return;
     }
     const u32 second = c.Load32(out);
     CHECK(second != 0);
     CHECK(second != first);
-    CHECK(c.XAM("XamAlloc", {0x10000000, 0xA0000, out}) == kOutOfMemory);
+    CHECK(c.XAM("XamAlloc", {0x10000000, 0x28000, out}) == kOutOfMemory);
     c.XAM("XamFree", {first});
-    CHECK(c.XAM("XamAlloc", {0x10000000, 0xC0000, out}) == 0);
+    CHECK(c.XAM("XamAlloc", {0x10000000, 0x20000, out}) == 0);
     c.XAM("XamFree", {c.Load32(out)});
     c.XAM("XamFree", {second});
   });
@@ -192,17 +191,17 @@ REX_TEST_CASE("XamAllocEx without the physical flag allocates from the title wor
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 out = c.Alloc(4);
-    CHECK(c.XAM("XamAllocEx", {0, 0x10000000, 0x180000, 0}) == kInvalidArg);
-    CHECKED_ELSE(c.XAM("XamAllocEx", {0x500, 0x10000000, 0x180000, out}) == 0) {
+    CHECK(c.XAM("XamAllocEx", {0, 0x10000000, 0x30000, 0}) == kInvalidArg);
+    CHECKED_ELSE(c.XAM("XamAllocEx", {0x500, 0x10000000, 0x30000, out}) == 0) {
       FAIL_CHECK("the check above failed");
       return;
     }
     const u32 block = c.Load32(out);
     CHECK(block != 0);
     CHECK(block < 0xA0000000);
-    CHECK(c.XAM("XamAlloc", {0x10000000, 0x88000, out}) == kOutOfMemory);
+    CHECK(c.XAM("XamAlloc", {0x10000000, 0x38000, out}) == kOutOfMemory);
     c.XAM("XamFree", {block});
-    CHECK(c.XAM("XamAlloc", {0x10000000, 0x180000, out}) == 0);
+    CHECK(c.XAM("XamAlloc", {0x10000000, 0x30000, out}) == 0);
     c.XAM("XamFree", {c.Load32(out)});
   });
 }
@@ -251,20 +250,20 @@ REX_TEST_CASE("XamAlloc with flags 0 allocates from the title workspace", "[kern
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 out = c.Alloc(4);
-    CHECKED_ELSE(c.XAM("XamAlloc", {0, 0xC0000, out}) == 0) {
+    CHECKED_ELSE(c.XAM("XamAlloc", {0, 0x20000, out}) == 0) {
       FAIL_CHECK("the check above failed");
       return;
     }
     const u32 block = c.Load32(out);
     CHECK(block != 0);
-    CHECKED_ELSE(c.XAM("XamAlloc", {0, 0xC0000, out}) == 0) {
+    CHECKED_ELSE(c.XAM("XamAlloc", {0, 0x20000, out}) == 0) {
       FAIL_CHECK("the check above failed");
       return;
     }
     const u32 second = c.Load32(out);
-    CHECK(c.XAM("XamAlloc", {0x10000000, 0x88000, out}) == kOutOfMemory);
+    CHECK(c.XAM("XamAlloc", {0x10000000, 0x28000, out}) == kOutOfMemory);
     c.XAM("XamFree", {block});
-    CHECK(c.XAM("XamAlloc", {0x10000000, 0xC0000, out}) == 0);
+    CHECK(c.XAM("XamAlloc", {0x10000000, 0x20000, out}) == 0);
     c.XAM("XamFree", {c.Load32(out)});
     c.XAM("XamFree", {second});
   });

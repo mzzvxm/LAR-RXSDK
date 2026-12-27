@@ -28,7 +28,7 @@ namespace rex::kernel {
 
 namespace {
 
-constexpr u32 kDefaultSize = 2 * 1024 * 1024;
+constexpr u32 kDefaultSize = 384 * 1024;
 constexpr u32 kMinimumSize = 256 * 1024;
 constexpr u32 kSizeStep = 16 * 1024;
 [[maybe_unused]] constexpr const char* kPoolName = "Guest workspace";
