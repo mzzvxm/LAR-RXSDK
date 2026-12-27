@@ -63,6 +63,11 @@ constexpr bool IsReservedSessionPropId(uint32_t id) {
   return id == kOnlineVersionPropId || id == kRoomMarkerPropId;
 }
 
+// Ids 0x1C410000..0x1C41FFFF are the client's and relay's own, never the title's. A later client may
+// add one, so a received one is dropped before the title reads the session.
+constexpr bool IsOwnSessionPropId(uint32_t id) { return (id >> 16) == 0x1C41u; }
+static_assert(IsOwnSessionPropId(kOnlineVersionPropId) && IsOwnSessionPropId(kRoomMarkerPropId));
+
 struct SessionInfo {
   uint64_t session_id;
   uint32_t virtual_ip;  // server-assigned peer identity (host order); 0 until acked

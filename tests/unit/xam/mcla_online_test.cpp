@@ -680,6 +680,61 @@ REX_TEST_CASE("Online client: a session list answer fills QuerySessions", "[xam]
   CHECK(std::memcmp(&sessions[1], &second, sizeof(second)) == 0);
 }
 
+REX_TEST_CASE("Online client: a session property of a later client never reaches the title",
+              "[xam][online]") {
+  mo::SessionInfo listed{};
+  listed.session_id = 0x1111222233334444ull;
+  listed.is_host = 1;
+  listed.prop_count = 4;
+  listed.props[0] = {0x1000000F, 8};
+  listed.props[1] = {0x1C410001, 77};
+  listed.props[2] = {0x10000001, 5};
+  listed.props[3] = {0x1C41FFFF, 1};
+
+  ClientScope scope;
+  FakeRelay relay(0x0A00000D, true, {listed});
+  auto& client = OnlineClient::Get();
+
+  PointAt(relay);
+  client.EnsureStarted();
+  REQUIRE(WaitFor([&] { return client.server_online(); }));
+
+  const std::vector<mo::SessionInfo> sessions = client.QuerySessions(2000);
+  REQUIRE(sessions.size() == 1);
+  const uint16_t count = sessions[0].prop_count;
+  REQUIRE(count == 2);
+  CHECK(uint32_t(sessions[0].props[0].id) == 0x1000000F);
+  CHECK(uint32_t(sessions[0].props[0].value) == 8);
+  CHECK(uint32_t(sessions[0].props[1].id) == 0x10000001);
+  CHECK(uint32_t(sessions[0].props[1].value) == 5);
+  CHECK(uint32_t(sessions[0].props[2].id) == 0);
+}
+
+REX_TEST_CASE("Online client: a message type of a later relay is ignored", "[xam][online]") {
+  ClientScope scope;
+  FakeRelay relay(0x0A00000E, true);
+  TitleCapture capture;
+  TitleHandlerScope handler(&capture);
+  auto& client = OnlineClient::Get();
+
+  PointAt(relay);
+  client.EnsureStarted();
+  REQUIRE(WaitFor([&] { return client.server_online(); }));
+
+  for (const uint8_t type : {uint8_t(11), uint8_t(49), uint8_t(60), uint8_t(200), uint8_t(255)}) {
+    mo::PingMsg later{};
+    later.hdr.magic = mo::kMagic;
+    later.hdr.version = mo::kProtocolVersion;
+    later.hdr.type = type;
+    REQUIRE(relay.SendRaw(&later, sizeof(later)));
+  }
+  REQUIRE(relay.SendPing(0x1122334455667788ull));
+  REQUIRE(WaitFor([&] { return relay.Count(mo::MsgType::kPong) == 1; }));
+  CHECK(client.server_online());
+  std::lock_guard<std::mutex> lock(capture.mutex);
+  CHECK(capture.messages.empty());
+}
+
 REX_TEST_CASE("Online client: a relay send carries its destination, port and payload",
               "[xam][online]") {
   ClientScope scope;

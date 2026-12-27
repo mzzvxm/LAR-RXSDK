@@ -53,6 +53,19 @@ std::mutex g_title_mutex;
 TitleMessageHandler g_title_handler = nullptr;
 void* g_title_context = nullptr;
 
+void DropOwnProps(SessionInfo& session) {
+  const uint16_t count = std::min<uint16_t>(session.prop_count, kMaxSessionProps);
+  uint16_t kept = 0;
+  for (uint16_t i = 0; i < count; ++i) {
+    const SessionProp prop = session.props[i];
+    if (!IsOwnSessionPropId(prop.id)) {
+      session.props[kept++] = prop;
+    }
+  }
+  std::memset(session.props + kept, 0, (kMaxSessionProps - kept) * sizeof(SessionProp));
+  session.prop_count = kept;
+}
+
 void DeliverTitleMessage(uint8_t type, const uint8_t* body, size_t len) {
   std::lock_guard<std::mutex> lock(g_title_mutex);
   if (g_title_handler) {
@@ -862,6 +875,7 @@ void OnlineClient::RecvLoop() {
               for (uint16_t i = 0; i < count; ++i) {
                 SessionInfo session;
                 std::memcpy(&session, entries + i * sizeof(SessionInfo), sizeof(session));
+                DropOwnProps(session);
                 sessions_.push_back(session);
               }
               sessions_ready_ = true;
