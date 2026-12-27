@@ -66,7 +66,7 @@ The configure fails when a folder or submodule in `thirdparty` has no row in the
 ## License Text Inside a Source File
 
 - tlsf, renderdoc and stb hold their license text in `tlsf.h`, `renderdoc_app.h` and at the end of `stb_image.h`. The files in `docs/licenses` are those lines, unchanged.
-- `fxaa.hlsli` in `src/gpu/xenos/shaders` is a changed copy of NVIDIA FXAA 3.11 with its BSD-3-Clause license text. `rexgpu-xenos-d3d12` includes the compiled shaders, and the text is in `docs/licenses/fxaa`.
+- `fxaa.hlsli` in `src/gpu/xenos/shaders` is a changed copy of NVIDIA FXAA 3.11 with its BSD-3-Clause license text. `rexgpu-xenos-d3d12` and `rexgpu-xenos-vulkan` include the compiled shaders, and the text is in `docs/licenses/fxaa`.
 - `DXBCChecksum.cpp` contains the RSA Data Security, Inc. MD5 Message Digest Algorithm, and its RSA notice stays in the file.
 - pe carries only the Microsoft copyright line of `pe_image.h`, with no terms.
 

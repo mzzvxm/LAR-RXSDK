@@ -321,6 +321,8 @@ install(FILES docs/licenses/XenosRecomp/LICENSE DESTINATION ${_licenses}/XenosRe
 if (REXGLUE_GPU_D3D12)
   install(FILES docs/licenses/dxbc/LICENSE DESTINATION ${_licenses}/dxbc)
   install(FILES docs/licenses/dxc/LICENSE.TXT DESTINATION ${_licenses}/dxc)
+endif ()
+if (REXGLUE_GPU_D3D12 OR REXGLUE_GPU_VULKAN)
   install(FILES docs/licenses/fxaa/LICENSE DESTINATION ${_licenses}/fxaa)
 endif ()
 if (APPLE)
