@@ -71,6 +71,28 @@ struct alignas(void*) PipelineStreamSubobject {
   T value;
 };
 
+// D3D12_DEPTH_STENCIL_DESC2 and its stream subobject type, which the d3d12.h of llvm-mingw does not
+// declare. Own names, so a header that has them is not in conflict.
+struct DepthStencilOpDesc1 {
+  D3D12_STENCIL_OP StencilFailOp;
+  D3D12_STENCIL_OP StencilDepthFailOp;
+  D3D12_STENCIL_OP StencilPassOp;
+  D3D12_COMPARISON_FUNC StencilFunc;
+  UINT8 StencilReadMask;
+  UINT8 StencilWriteMask;
+};
+struct DepthStencilDesc2 {
+  BOOL DepthEnable;
+  D3D12_DEPTH_WRITE_MASK DepthWriteMask;
+  D3D12_COMPARISON_FUNC DepthFunc;
+  BOOL StencilEnable;
+  DepthStencilOpDesc1 FrontFace;
+  DepthStencilOpDesc1 BackFace;
+  BOOL DepthBoundsTestEnable;
+};
+static_assert(sizeof(DepthStencilDesc2) == 60);
+constexpr auto kSubobjectDepthStencil2 = static_cast<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE>(26);
+
 /** Creates the pipeline with other stencil masks for back faces (D3D12 options 14). */
 HRESULT CreatePipelineWithBackStencilMasks(ID3D12Device* device,
                                            const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc,
@@ -84,11 +106,11 @@ HRESULT CreatePipelineWithBackStencilMasks(ID3D12Device* device,
 
   const D3D12_DEPTH_STENCIL_DESC& depth_stencil = desc.DepthStencilState;
   auto face = [&](const D3D12_DEPTH_STENCILOP_DESC& ops, UINT8 read_mask, UINT8 write_mask) {
-    return D3D12_DEPTH_STENCILOP_DESC1{ops.StencilFailOp, ops.StencilDepthFailOp,
-                                       ops.StencilPassOp, ops.StencilFunc,
-                                       read_mask,         write_mask};
+    return DepthStencilOpDesc1{ops.StencilFailOp, ops.StencilDepthFailOp,
+                               ops.StencilPassOp, ops.StencilFunc,
+                               read_mask,         write_mask};
   };
-  const D3D12_DEPTH_STENCIL_DESC2 depth_stencil_2 = {
+  const DepthStencilDesc2 depth_stencil_2 = {
       .DepthEnable = depth_stencil.DepthEnable,
       .DepthWriteMask = depth_stencil.DepthWriteMask,
       .DepthFunc = depth_stencil.DepthFunc,
@@ -115,9 +137,7 @@ HRESULT CreatePipelineWithBackStencilMasks(ID3D12Device* device,
     PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, UINT> sample_mask;
     PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, D3D12_RASTERIZER_DESC>
         rasterizer;
-    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL2,
-                            D3D12_DEPTH_STENCIL_DESC2>
-        depth_stencil;
+    PipelineStreamSubobject<kSubobjectDepthStencil2, DepthStencilDesc2> depth_stencil;
     PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT,
                             D3D12_INPUT_LAYOUT_DESC>
         input_layout;
