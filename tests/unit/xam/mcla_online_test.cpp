@@ -710,6 +710,34 @@ REX_TEST_CASE("Online client: a session property of a later client never reaches
   CHECK(uint32_t(sessions[0].props[2].id) == 0);
 }
 
+REX_TEST_CASE("Online client: a property count past the end of the list is cut to the list",
+              "[xam][online]") {
+  mo::SessionInfo listed{};
+  listed.session_id = 0x1111222233334444ull;
+  listed.is_host = 1;
+  listed.prop_count = 41;
+  for (uint16_t i = 0; i < mo::kMaxSessionProps; ++i) {
+    listed.props[i] = {0x10000000u + i, i};
+  }
+  listed.props[3] = {0x1C410001, 77};
+
+  ClientScope scope;
+  FakeRelay relay(0x0A00000F, true, {listed});
+  auto& client = OnlineClient::Get();
+
+  PointAt(relay);
+  client.EnsureStarted();
+  REQUIRE(WaitFor([&] { return client.server_online(); }));
+
+  const std::vector<mo::SessionInfo> sessions = client.QuerySessions(2000);
+  REQUIRE(sessions.size() == 1);
+  const uint16_t count = sessions[0].prop_count;
+  REQUIRE(count == mo::kMaxSessionProps - 1);
+  CHECK(uint32_t(sessions[0].props[3].id) == 0x10000004);
+  CHECK(uint32_t(sessions[0].props[count - 1].id) == 0x10000000u + mo::kMaxSessionProps - 1);
+  CHECK(uint32_t(sessions[0].props[count].id) == 0);
+}
+
 REX_TEST_CASE("Online client: a message type of a later relay is ignored", "[xam][online]") {
   ClientScope scope;
   FakeRelay relay(0x0A00000E, true);

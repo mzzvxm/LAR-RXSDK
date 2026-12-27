@@ -54,7 +54,9 @@ TitleMessageHandler g_title_handler = nullptr;
 void* g_title_context = nullptr;
 
 void DropOwnProps(SessionInfo& session) {
-  const uint16_t count = std::min<uint16_t>(session.prop_count, kMaxSessionProps);
+  // A copy: the field sits at an odd offset of a packed struct, and std::min takes references.
+  const uint16_t listed = session.prop_count;
+  const uint16_t count = std::min<uint16_t>(listed, kMaxSessionProps);
   uint16_t kept = 0;
   for (uint16_t i = 0; i < count; ++i) {
     const SessionProp prop = session.props[i];
