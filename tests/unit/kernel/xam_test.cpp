@@ -482,3 +482,35 @@ REX_TEST_CASE("XAM: XLIVEBASE XUserMuteListQuery clears pfOnMuteList and out_res
     CHECK(c.Load32(req + 12) == 0x12345678u);
   });
 }
+
+REX_TEST_CASE("XAM: an XLIVEBASE online task releases its context block", "[kernel][xam]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kAppXLiveBase = 0xFC;
+    constexpr u32 kTask = 0x0005000C;
+    constexpr u32 kContextSize = 0x5EAC;
+    constexpr u32 kMessageSize = 40;
+    constexpr u32 kIoPending = 997;
+
+    auto& workspace = StateOf(c.GetRuntime()).GetWorkspace();
+    const u32 before = workspace.GetAllocated();
+    const u32 out = c.Alloc(4);
+    const u32 message = c.Alloc(kMessageSize);
+    const u32 overlapped = c.Alloc(0x1C);
+
+    // More tasks than the workspace could hold if their blocks stayed taken.
+    const u32 tasks = workspace.GetSize() / kContextSize + 8;
+    for (u32 i = 0; i < tasks; ++i) {
+      REQUIRE(c.XAM("XamAlloc", {0, kContextSize, out}) == 0);
+      for (u32 offset = 0; offset < kMessageSize; offset += 4) {
+        c.Store32(message + offset, 0);
+      }
+      c.Store32(message, c.Load32(out));
+      const bool later = (i & 1) != 0;
+      const u32 result = c.XAM("XMsgStartIORequest", {kAppXLiveBase, kTask, later ? overlapped : 0,
+                                                      message, kMessageSize});
+      REQUIRE(result == (later ? kIoPending : 0));
+      REQUIRE(workspace.GetAllocated() == before);
+    }
+  });
+}

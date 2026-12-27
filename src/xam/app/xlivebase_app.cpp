@@ -10,6 +10,7 @@
  */
 
 #include "xam/app/xam_apps.h"
+#include <rex/kernel/guest_allocator.h>
 #include <rex/logging/log_category.h>
 #include "xam/categories.h"
 #include <rex/platform/thread.h>
@@ -42,6 +43,11 @@ namespace {
 //   +0x04  be<u32>  reserved, always 0
 //   +0x08  u8[32]   zero filled by the caller
 //
+// The task context is a block the title takes from its workspace with XamAlloc
+// before it sends the message. The title does not free it once the message is
+// accepted, so the block passes to XAM, which releases it when the task is done.
+// It only frees it itself when the send fails.
+//
 // Result data never travels in this buffer -- the caller passes its own output
 // buffer down through the task context and, in every observed call site, zeroes
 // it before dispatching. That means completing the task successfully without
@@ -63,9 +69,10 @@ constexpr bool IsOnlineTaskMessage(u32 message) {
 }
 
 // Handles the 0x0005xxxx "XOnline task" message family (see above). Completes the task as a
-// successful no-op / empty result.
-kernel::X_HRESULT HandleOnlineTask(const rex::memory::GuestMembase& membase, u32 message,
-                                   u32 buffer_ptr, u32 buffer_length) {
+// successful no-op / empty result and releases its context.
+kernel::X_HRESULT HandleOnlineTask(const rex::memory::GuestMembase& membase,
+                                   kernel::ITitleWorkspace& workspace, u32 message, u32 buffer_ptr,
+                                   u32 buffer_length) {
   const u32 service_id = message & 0xFFFF;
 
   if (buffer_length && buffer_length != sizeof(X_ONLINE_TASK_MESSAGE)) {
@@ -82,6 +89,9 @@ kernel::X_HRESULT HandleOnlineTask(const rex::memory::GuestMembase& membase, u32
   // is visible; still completes with no results for now.
   REXXAM_INFO("[invite-probe] XOnlineTask service={:04X} task={:08X} -> no-op (no results)",
               service_id, task_ptr);
+  if (buffer_length == sizeof(X_ONLINE_TASK_MESSAGE)) {
+    workspace.Free(task_ptr);
+  }
   return kernel::X_E_SUCCESS;
 }
 
@@ -180,7 +190,7 @@ kernel::X_HRESULT XLiveBaseApp::DispatchMessageSync(u32 message, u32 buffer_ptr,
   // own task table, so handle the whole family generically rather than
   // enumerating ids.
   if (IsOnlineTaskMessage(message)) {
-    return HandleOnlineTask(membase_, message, buffer_ptr, buffer_length);
+    return HandleOnlineTask(membase_, title_.workspace, message, buffer_ptr, buffer_length);
   }
 
   REXXAM_FAIL(kernel::X_E_FAIL,
