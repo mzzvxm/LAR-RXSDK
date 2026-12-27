@@ -181,7 +181,7 @@ Host code, such as a menu in your program, installs and manages downloadable con
 
 The title workspace is a range of title memory that XAM uses on behalf of the game, for example for enumerator buffers. `XamAlloc` allocates from it when the game requests workspace memory, and `XamFree` returns memory to it. Host code allocates from it through `ITitleWorkspace`, which `TitleRuntime::GetGuestWorkspace` returns.
 
-- The size comes from the `kXEXHeaderTitleWorkspaceSize` header of the executable. Without the header the workspace is 384 KiB. A size from the header is raised to at least 256 KiB and rounded up to a multiple of 16 KiB.
+- The size comes from the `kXEXHeaderTitleWorkspaceSize` header of the executable. Without the header the workspace is 2 MiB. A size from the header is raised to at least 256 KiB and rounded up to a multiple of 16 KiB.
 - `ITitleWorkspace::Allocate` zeroes the block when the caller requests it, and returns an error when the workspace is full.
 - A block is sized to the request, rounded up to 16 bytes. The workspace takes the smallest free range that fits, so a freed block can be taken again by a request of the same size.
 - `ITitleWorkspace::Free` ignores an address outside the workspace, or one that is not a live block, with a log message.
