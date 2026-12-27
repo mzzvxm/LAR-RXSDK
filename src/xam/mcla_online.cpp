@@ -139,6 +139,95 @@ bool SendTitleMessage(uint8_t type, const void* body, size_t len) {
   return OnlineClient::Get().SendTitle(type, body, len);
 }
 
+void ReportUnknownToServer() {
+  OnlineClient::Get().ReportUnknown();
+}
+
+void OnlineClient::SetReconnectTiming(ReconnectTiming timing) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  reconnect_timing_ = timing;
+}
+
+void OnlineClient::ReportUnknown() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  RequestReconnect("the server no longer knows this player");
+}
+
+void OnlineClient::RequestReconnect(const char* why) {
+  const uint32_t now = NowMs();
+  // Only a server that answered before: one that never did is EnsureStarted's.
+  if (!started_ || !server_online_ || reconnect_why_) {
+    return;
+  }
+  if (now - connected_ms_ < reconnect_timing_.gap_ms) {
+    return;
+  }
+  // Packets of other players still arrive: whatever they are doing goes on.
+  if (delivered_ms_ && now - delivered_ms_ < reconnect_timing_.traffic_ms) {
+    return;
+  }
+  reconnect_why_ = why;
+}
+
+void OnlineClient::Reconnect() {
+  const char* why = reconnect_why_;
+  reconnect_why_ = nullptr;
+  connected_ms_ = NowMs();
+  quiet_since_ms_ = 0;
+  next_requiet_ms_ = 0;
+  rex::platform::Socket sock;
+  if (!stop_event_ || !OpenControlSocket(sock, *stop_event_)) {
+    return;  // the old one stays; asked again after the gap
+  }
+  REXXAM_WARN("[mcla-online] {}; connecting again with a new socket", why);
+  control_sock_ = std::move(sock);
+  last_rx_ms_.store(NowMs());
+  sessions_.clear();
+  // Same session and virtual ip: the server takes it for the same game at a new address.
+  SendRegister(hosting_);
+}
+
+bool OnlineClient::OpenControlSocket(rex::platform::Socket& out,
+                                     rex::platform::Event& stop_event) const {
+  rex::platform::Socket sock = rex::platform::Socket::Create(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (!sock.IsValid()) {
+    REXXAM_ERROR("[mcla-online] control socket() failed: {}", rex::platform::GetSocketError());
+    return false;
+  }
+  // A big receive buffer: the default (64 KB on Windows) holds about half a second of a full
+  // room, and a stalled receive thread would lose datagrams in the kernel.
+  {
+    const i32 receive_buffer = 1 << 20;
+    sock.SetOption(SOL_SOCKET, SO_RCVBUF, &receive_buffer, sizeof(receive_buffer));
+  }
+#if REX_PLATFORM_WIN32
+  {
+    // No WSAECONNRESET from an ICMP port unreachable (a restarting relay): it would fail the
+    // next send or receive on this connected socket. Other platforms report no such error here.
+    constexpr DWORD kUdpConnReset = _WSAIOW(IOC_VENDOR, 12);  // SIO_UDP_CONNRESET
+    BOOL off = FALSE;
+    DWORD returned = 0;
+    WSAIoctl(static_cast<SOCKET>(sock.GetHandle()), kUdpConnReset, &off, sizeof(off), nullptr, 0,
+             &returned, nullptr, nullptr);
+  }
+#endif
+  sockaddr_in srv{};
+  srv.sin_family = AF_INET;
+  srv.sin_port = htons(server_port_);
+  srv.sin_addr.s_addr = server_addr_;
+  if (sock.Connect(reinterpret_cast<sockaddr*>(&srv), sizeof(srv)) != 0) {
+    REXXAM_ERROR("[mcla-online] control connect() failed: {}", rex::platform::GetSocketError());
+    return false;
+  }
+  if (sock.Prepare(&stop_event) != 0) {
+    REXXAM_ERROR("[mcla-online] control socket prepare failed: {}",
+                 rex::platform::GetSocketError());
+    return false;
+  }
+  out = std::move(sock);
+  return true;
+}
+
 OnlineSettings& GetOnlineSettings() {
   static OnlineSettings settings;
   return settings;
@@ -317,45 +406,16 @@ void OnlineClient::EnsureStarted() {
     fallback_socket_ = nullptr;
     sessions_.clear();
     sessions_ready_ = false;
-    rex::platform::Socket sock = rex::platform::Socket::Create(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (!sock.IsValid()) {
-      REXXAM_ERROR("[mcla-online] control socket() failed: {}", rex::platform::GetSocketError());
-      return;
-    }
-    // A big receive buffer: the default (64 KB on Windows) holds about half a second of a full
-    // room, and a stalled receive thread would lose datagrams in the kernel.
-    {
-      const i32 receive_buffer = 1 << 20;
-      sock.SetOption(SOL_SOCKET, SO_RCVBUF, &receive_buffer, sizeof(receive_buffer));
-    }
-#if REX_PLATFORM_WIN32
-    {
-      // No WSAECONNRESET from an ICMP port unreachable (a restarting relay): it would fail the
-      // next send or receive on this connected socket. Other platforms report no such error here.
-      constexpr DWORD kUdpConnReset = _WSAIOW(IOC_VENDOR, 12);  // SIO_UDP_CONNRESET
-      BOOL off = FALSE;
-      DWORD returned = 0;
-      WSAIoctl(static_cast<SOCKET>(sock.GetHandle()), kUdpConnReset, &off, sizeof(off), nullptr, 0,
-               &returned, nullptr, nullptr);
-    }
-#endif
-    sockaddr_in srv{};
-    srv.sin_family = AF_INET;
-    srv.sin_port = htons(port);
-    srv.sin_addr.s_addr = server_addr;
+    server_addr_ = server_addr;
+    server_port_ = port;
     REXXAM_INFO("[mcla-online] server {}:{}", host, port);
-    if (sock.Connect(reinterpret_cast<sockaddr*>(&srv), sizeof(srv)) != 0) {
-      REXXAM_ERROR("[mcla-online] control connect() failed: {}", rex::platform::GetSocketError());
-      return;
-    }
     auto stop_event = rex::platform::Event::CreateManualResetEvent(false);
     if (!stop_event) {
       REXXAM_ERROR("[mcla-online] control event creation failed");
       return;
     }
-    if (sock.Prepare(stop_event.get()) != 0) {
-      REXXAM_ERROR("[mcla-online] control socket prepare failed: {}",
-                   rex::platform::GetSocketError());
+    rex::platform::Socket sock;
+    if (!OpenControlSocket(sock, *stop_event)) {
       return;
     }
     control_sock_ = std::move(sock);
@@ -366,6 +426,10 @@ void OnlineClient::EnsureStarted() {
     connection_checked_ = false;
     server_online_ = false;
     startup_time_ms_ = NowMs();
+    connected_ms_ = startup_time_ms_;
+    quiet_since_ms_ = 0;
+    delivered_ms_ = 0;
+    reconnect_why_ = nullptr;
   }
   recv_thread_ = std::thread([this] { RecvLoop(); });
   heartbeat_thread_ = std::thread([this] { HeartbeatLoop(); });
@@ -656,17 +720,19 @@ void OnlineClient::SendQuery() {
 
 std::vector<SessionInfo> OnlineClient::QuerySessions(int timeout_ms) {
   EnsureStarted();
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    sessions_ready_ = false;
-    SendQuery();
+  std::unique_lock<std::mutex> lock(mutex_);
+  sessions_ready_ = false;
+  const std::chrono::milliseconds half(timeout_ms / 2);
+  const auto answered = [this] { return sessions_ready_; };
+  SendQuery();
+  if (!sessions_cv_.wait_for(lock, half, answered)) {
+    SendQuery();  // one lost datagram must not empty the list
+    sessions_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms) - half, answered);
   }
-  {
-    std::unique_lock<std::mutex> lock(mutex_);
-    sessions_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                          [this] { return sessions_ready_; });
-    return sessions_;
+  if (!sessions_ready_) {
+    return {};  // the last list is not this server's answer
   }
+  return sessions_;
 }
 
 void OnlineClient::SendRelay(uint32_t dest_vip, uint16_t port, const uint8_t* data, uint16_t len) {
@@ -702,6 +768,9 @@ void OnlineClient::RecvLoop() {
     rex::platform::Event* stop_event = nullptr;
     {
       std::lock_guard<std::mutex> lock(mutex_);
+      if (reconnect_why_) {
+        Reconnect();
+      }
       if (!control_sock_.IsValid() || !stop_event_) {
         break;
       }
@@ -728,7 +797,7 @@ void OnlineClient::RecvLoop() {
       continue;
     }
     while (run_.load()) {
-      // No lock: control_sock_ is only reset by ShutdownLocked after this thread was joined, and a
+      // No lock: control_sock_ is only replaced by this thread, or reset after it was joined, and a
       // lock held across the syscall would hold up every send.
       const i32 received = control_sock_.Recv(buf, static_cast<i32>(sizeof(buf)), 0);
       if (received < 0) {
@@ -753,10 +822,17 @@ void OnlineClient::RecvLoop() {
             std::lock_guard<std::mutex> lock(mutex_);
             server_online_ = true;
             connection_checked_ = true;
+            const uint32_t vip = message.session.virtual_ip;
             if (virtual_ip_ == 0) {
-              virtual_ip_ = message.session.virtual_ip;
+              virtual_ip_ = vip;
               REXXAM_INFO("[mcla-online] assigned virtual ip {}.{}.{}.{}", (virtual_ip_ >> 24) & 0xFF,
                           (virtual_ip_ >> 16) & 0xFF, (virtual_ip_ >> 8) & 0xFF, virtual_ip_ & 0xFF);
+            } else if (vip != 0 && vip != virtual_ip_) {
+              // The server relays under the new one whatever this client says.
+              virtual_ip_ = vip;
+              REXXAM_WARN("[mcla-online] the server gave this game a new virtual ip {}.{}.{}.{}; if "
+                          "other players cannot be joined, restart the game",
+                          (vip >> 24) & 0xFF, (vip >> 16) & 0xFF, (vip >> 8) & 0xFF, vip & 0xFF);
             }
           }
           break;
@@ -810,6 +886,7 @@ void OnlineClient::RecvLoop() {
               const uint32_t src_vip = message.addr;
               const uint16_t src_port = message.src_port;
               std::lock_guard<std::mutex> lock(mutex_);
+              delivered_ms_ = NowMs() | 1;
               if (RoomGateClosed(room_intent_)) {
                 ++dropped_deliveries_;
                 break;
@@ -877,8 +954,17 @@ void OnlineClient::HeartbeatLoop() {
         requiet_gap_ms_ = std::min(requiet_gap_ms_ * 2, kQuietMaxGapMs);
         next_requiet_ms_ = (now + requiet_gap_ms_ + jitter(requiet_gap_ms_ / 4)) | 1;
       }
+      // Asking again on this socket has not helped: the path to the server may be gone for it
+      // (a server that dropped this game, a port that now leads elsewhere).
+      if (quiet_since_ms_ == 0) {
+        quiet_since_ms_ = now | 1;
+      } else if (static_cast<int32_t>(now - quiet_since_ms_) >=
+                 static_cast<int32_t>(reconnect_timing_.silent_ms)) {
+        RequestReconnect("no answer from the server");
+      }
     } else {
       next_requiet_ms_ = 0;
+      quiet_since_ms_ = 0;
     }
   }
 }

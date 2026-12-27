@@ -74,6 +74,7 @@ struct Received {
   uint8_t type;
   uint64_t session_id;
   std::vector<uint8_t> bytes;
+  uint16_t port;  // the client's, so a new socket shows
 };
 
 // A relay on 127.0.0.1 that acks every register with its own virtual ip (and, when enabled,
@@ -181,6 +182,38 @@ class FakeRelay {
 
   // While muted the relay still records what arrives but answers no register and pings nobody.
   void Mute(bool muted) { muted_.store(muted); }
+  void AnswerQueries(bool answers) { answers_queries_.store(answers); }
+  void SetVirtualIp(uint32_t virtual_ip) { virtual_ip_.store(virtual_ip); }
+
+  // The client ports seen, in the order they first appeared.
+  std::vector<uint16_t> Ports() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<uint16_t> ports;
+    for (const Received& r : received_) {
+      bool known = false;
+      for (const uint16_t p : ports) {
+        known = known || p == r.port;
+      }
+      if (!known) {
+        ports.push_back(r.port);
+      }
+    }
+    return ports;
+  }
+
+  // A relayed game packet from another player.
+  bool Deliver() {
+    uint8_t packet[sizeof(mo::RelayMsg) + 4] = {};
+    mo::RelayMsg msg{};
+    msg.hdr.magic = mo::kMagic;
+    msg.hdr.version = mo::kProtocolVersion;
+    msg.hdr.type = static_cast<uint8_t>(mo::MsgType::kRelayDeliver);
+    msg.addr = 0x0A000002;
+    msg.src_port = 1000;
+    msg.inner_len = 4;
+    std::memcpy(packet, &msg, sizeof(msg));
+    return SendToClient(packet, sizeof(packet));
+  }
 
   // Like the real relay it pings its client every 2 s once the client has written, so a client
   // that treats a quiet relay as gone does not act on a test that waits several seconds.
@@ -270,7 +303,8 @@ class FakeRelay {
       client_addr_ = from;
       client_addr_len_ = from_len;
       have_client_ = true;
-      received_.push_back({header.type, session_id, std::vector<uint8_t>(buf, buf + n)});
+      received_.push_back(
+          {header.type, session_id, std::vector<uint8_t>(buf, buf + n), ntohs(from.sin_port)});
     }
     const auto type = static_cast<mo::MsgType>(header.type);
     if (answers_ && !muted_.load() && type == mo::MsgType::kRegister) {
@@ -307,9 +341,9 @@ class FakeRelay {
   rex::platform::Socket sock_;
   std::unique_ptr<rex::platform::Event> event_;
   uint16_t port_ = 0;
-  uint32_t virtual_ip_;
+  std::atomic<uint32_t> virtual_ip_;
   bool answers_;
-  bool answers_queries_;
+  std::atomic<bool> answers_queries_;
   std::vector<mo::SessionInfo> sessions_;
   std::atomic<bool> run_{true};
   std::thread thread_;
@@ -349,6 +383,7 @@ struct ClientScope {
     OnlineClient::Get().OnSocketsShutdown();
     OnlineClient::Get().Shutdown();
     OnlineClient::Get().SetSessionProps({});
+    OnlineClient::Get().SetReconnectTiming({});
     (void)GetOnlineSettings().server.Set(server_before);
 #if REX_PLATFORM_WIN32
     WSACleanup();
@@ -1220,4 +1255,91 @@ REX_TEST_CASE("Online client: a server name that does not resolve is not replace
   CHECK(g_lookups.load() == 1);
   CHECK(b.Count(mo::MsgType::kRegister) == 0);
   CHECK(b.Count(mo::MsgType::kQuery) == 0);
+}
+
+REX_TEST_CASE("Online client: a room search the server does not answer returns nothing",
+              "[xam][online]") {
+  ClientScope scope;
+  mo::SessionInfo room{};
+  room.session_id = 7;
+  FakeRelay relay(0x0A000001, true, {room});
+  auto& client = OnlineClient::Get();
+  PointAt(relay);
+  client.EnsureStarted();
+  REQUIRE(WaitFor([&] { return client.server_online(); }));
+  REQUIRE(client.QuerySessions(500).size() == 1);
+
+  relay.AnswerQueries(false);
+  const size_t queries = relay.Count(mo::MsgType::kQuery);
+  CHECK(client.QuerySessions(300).empty());
+  // Asked twice before giving up.
+  CHECK(WaitFor([&] { return relay.Count(mo::MsgType::kQuery) == queries + 2; }));
+
+  relay.AnswerQueries(true);
+  CHECK(client.QuerySessions(500).size() == 1);
+}
+
+REX_TEST_CASE("Online client: a server that stops answering is connected to with a new socket",
+              "[xam][online]") {
+  ClientScope scope;
+  FakeRelay relay(0x0A000001, true);
+  auto& client = OnlineClient::Get();
+  client.SetReconnectTiming({500, 6000, 1000});
+  PointAt(relay);
+  client.EnsureStarted();
+  REQUIRE(WaitFor([&] { return client.server_online(); }));
+  const uint64_t session = client.session_id();
+  REQUIRE(relay.Ports().size() == 1);
+
+  relay.Mute(true);
+  REQUIRE(WaitFor([&] { return relay.Ports().size() == 2; }, 9000ms));
+  const std::vector<Received> registers = relay.Messages(mo::MsgType::kRegister);
+  mo::RegisterMsg last{};
+  std::memcpy(&last, registers.back().bytes.data(), sizeof(last));
+  CHECK(last.session.session_id == session);
+  CHECK(last.session.virtual_ip == 0x0A000001);
+
+  // Still silent: no third socket before the gap has passed.
+  std::this_thread::sleep_for(5000ms);
+  CHECK(relay.Ports().size() == 2);
+  REQUIRE(WaitFor([&] { return relay.Ports().size() == 3; }, 6000ms));
+
+  relay.Mute(false);
+  CHECK(!client.QuerySessions(500).size());  // the fake has no rooms; the send must not fail
+  const size_t pongs = relay.Pongs();
+  CHECK(WaitFor([&] { return relay.Pongs() > pongs; }, 4000ms));
+  CHECK(client.virtual_ip() == 0x0A000001);
+  CHECK(client.session_id() == session);
+  CHECK(client.server_online());
+}
+
+REX_TEST_CASE("Online client: an unknown-player report waits for the players' packets to stop",
+              "[xam][online]") {
+  ClientScope scope;
+  FakeRelay relay(0x0A000001, true);
+  auto& client = OnlineClient::Get();
+  client.SetReconnectTiming({60000, 1500, 1500});
+  PointAt(relay);
+  client.EnsureStarted();
+  REQUIRE(WaitFor([&] { return client.server_online(); }));
+
+  // Not soon after connecting.
+  rex::xam::ReportUnknownToServer();
+  std::this_thread::sleep_for(800ms);
+  CHECK(relay.Ports().size() == 1);
+  std::this_thread::sleep_for(900ms);
+
+  // Not while a race or a room still runs between players.
+  REQUIRE(relay.Deliver());
+  std::this_thread::sleep_for(100ms);
+  rex::xam::ReportUnknownToServer();
+  std::this_thread::sleep_for(800ms);
+  CHECK(relay.Ports().size() == 1);
+
+  std::this_thread::sleep_for(900ms);
+  relay.SetVirtualIp(0x0A800001);
+  rex::xam::ReportUnknownToServer();
+  REQUIRE(WaitFor([&] { return relay.Ports().size() == 2; }, 2000ms));
+  // The new connection was given another address: the client takes it.
+  CHECK(WaitFor([&] { return client.virtual_ip() == 0x0A800001; }));
 }

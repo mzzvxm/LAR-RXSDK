@@ -78,6 +78,16 @@ class OnlineClient {
   static OnlineClient& Get();
   static bool Enabled();
 
+  // When a client whose server stopped answering opens a new connection.
+  struct ReconnectTiming {
+    uint32_t silent_ms = 12000;   // of asking again without an answer
+    uint32_t gap_ms = 30000;      // at least this long between two connects
+    uint32_t traffic_ms = 10000;  // a relayed packet this recent: players are still connected
+  };
+  void SetReconnectTiming(ReconnectTiming timing);
+  // rex::xam::ReportUnknownToServer (rex/xam/title_channel.h).
+  void ReportUnknown();
+
   // Milliseconds on a monotonic clock, wrapping at 32 bits. Compare with
   // unsigned subtraction only.
   static uint32_t NowMs();
@@ -149,7 +159,8 @@ class OnlineClient {
   void Reprobe();
 
   // Query the relay server for advertised sessions. Blocks up to timeout_ms
-  // waiting for the server's kList response. Returns the session list.
+  // waiting for the server's kList response, asking a second time half way.
+  // Returns the session list, or nothing when the server did not answer.
   std::vector<mclaonline::SessionInfo> QuerySessions(int timeout_ms = 500);
 
   // Relay a game packet sent from a socket bound to `port`. dest_vip == 0 =>
@@ -170,6 +181,12 @@ class OnlineClient {
   void RecvLoop();
   void HeartbeatLoop();
   void ShutdownLocked();
+  // A new control socket to server_addr_, its waits woken by stop_event.
+  bool OpenControlSocket(rex::platform::Socket& out, rex::platform::Event& stop_event) const;
+  // Both with mutex_ held. The receive thread makes the exchange, being the
+  // only user of the socket that does not take the lock.
+  void RequestReconnect(const char* why);
+  void Reconnect();
   void FillSession(mclaonline::SessionInfo& s, bool is_host) const;
   void SendRegister(bool is_host);
   void SendQuery();
@@ -193,6 +210,14 @@ class OnlineClient {
   std::atomic<uint32_t> last_rx_ms_{0};
   uint32_t next_requiet_ms_ = 0;
   uint32_t requiet_gap_ms_ = 0;
+  // Reconnecting, all guarded by mutex_.
+  ReconnectTiming reconnect_timing_;
+  uint32_t server_addr_ = 0;  // network order
+  uint16_t server_port_ = 0;
+  uint32_t quiet_since_ms_ = 0;    // when the quiet was noticed, 0 = the server answers
+  uint32_t connected_ms_ = 0;      // the last connect
+  uint32_t delivered_ms_ = 0;      // the last relayed packet, 0 = none yet
+  const char* reconnect_why_ = nullptr;  // set = the receive thread is to connect again
   uint32_t failed_lookup_ms_ = 0;  // when a name lookup last failed
   std::string failed_lookup_endpoint_;  // what it was for; empty = no failed lookup
   uint64_t session_id_ = 0;
