@@ -11,6 +11,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#if defined(__ANDROID__)
+#include <sys/syscall.h>
+#endif
+
 #include <rex/chrono.h>
 #include <rex/platform.h>
 #include <rex/filesystem/file_system_error.h>
@@ -54,7 +58,18 @@ int MoveReplace(const std::filesystem::path& from, const std::filesystem::path& 
 }
 
 int MoveNoReplace(const std::filesystem::path& from, const std::filesystem::path& to) {
-#if defined(__linux__)
+#if defined(__ANDROID__)
+  // Bionic declares renameat2 only from API 30; the syscall itself is in the kernels Android
+  // devices have, and the fallback below handles a kernel that does not.
+  constexpr unsigned kRenameNoReplace = 1;
+  if (syscall(__NR_renameat2, AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(),
+              kRenameNoReplace) == 0) {
+    return 0;
+  }
+  if (!NoNativeExclusiveMove(errno)) {
+    return errno;
+  }
+#elif defined(__linux__)
   if (renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) {
     return 0;
   }
