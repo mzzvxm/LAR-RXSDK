@@ -348,7 +348,7 @@ REX_TEST_CASE("a stereo device gets a folded mix", "[apu]") {
       if (Peak(blocks[i], 2, 0) < 0.2f) {
         continue;
       }
-      const rex::f32 expected = 0.2f * 2.41421356f * 0.58578644f;
+      const rex::f32 expected = 0.2f * 2.41421356f;
       CHECK(Near(At(blocks[i], 2, 0, 100), expected, 1e-3f));
       CHECK(Near(At(blocks[i], 2, 1, 100), expected, 1e-3f));
       found = true;
@@ -359,6 +359,51 @@ REX_TEST_CASE("a stereo device gets a folded mix", "[apu]") {
   };
   REQUIRE(app.Start());
   app.Finish();
+}
+
+REX_TEST_CASE("an overload reaches the device at the ceiling, not cut off", "[apu]") {
+  g_device.Reset();
+  AudioApp app({{"apu.driver", "fake"}});
+  g_device.stereo_only = true;
+  app.body = [](rex::apu::IAudioSystem& audio) {
+    auto stream = audio.OpenStream([] {});
+    REQUIRE(stream);
+    Feeder feeder(audio, *stream, Constant(0.8f));
+    REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 30; }));
+    bool found = false;
+    for (const auto& block : g_device.Take()) {
+      CHECK(Peak(block, 2, 0) <= rex::apu::Limiter::kCeiling);
+      found = found || Near(At(block, 2, 0, 100), rex::apu::Limiter::kCeiling, 1e-4f);
+    }
+    CHECK(found);
+    audio.CloseStream(*stream);
+  };
+  REQUIRE(app.Start());
+  app.Finish();
+}
+
+REX_TEST_CASE("an overload turns all six channels of a surround device down", "[apu]") {
+  Run({{"apu.driver", "fake"}}, [](rex::apu::IAudioSystem& audio) {
+    auto stream = audio.OpenStream([] {});
+    REQUIRE(stream);
+    Feeder feeder(audio, *stream, Constant(0.95f));
+    REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 30; }));
+    bool found = false;
+    for (const auto& block : g_device.Take()) {
+      for (rex::u32 channel = 0; channel < 6; ++channel) {
+        CHECK(Peak(block, 6, channel) <= rex::apu::Limiter::kCeiling);
+      }
+      if (!Near(At(block, 6, 0, 100), rex::apu::Limiter::kCeiling, 1e-4f)) {
+        continue;
+      }
+      for (rex::u32 channel = 1; channel < 6; ++channel) {
+        CHECK(Near(At(block, 6, channel, 100), rex::apu::Limiter::kCeiling, 1e-4f));
+      }
+      found = true;
+    }
+    CHECK(found);
+    audio.CloseStream(*stream);
+  });
 }
 
 REX_TEST_CASE("force_stereo folds the mix for a device that takes six channels", "[apu]") {
@@ -376,7 +421,7 @@ REX_TEST_CASE("force_stereo folds the mix for a device that takes six channels",
       if (Peak(blocks[i], 2, 0) < 0.2f) {
         continue;
       }
-      const rex::f32 expected = 0.2f * 2.41421356f * 0.58578644f;
+      const rex::f32 expected = 0.2f * 2.41421356f;
       CHECK(Near(At(blocks[i], 2, 0, 100), expected, 1e-3f));
       CHECK(Near(At(blocks[i], 2, 1, 100), expected, 1e-3f));
       found = true;
@@ -537,7 +582,7 @@ REX_TEST_CASE("peak guard after two periods", "[apu]") {
         (void)g_device.Take();
 
         for (int i = 0; i < 8; ++i) {
-          REQUIRE(audio.Submit(*stream, Constant(1.0f)));
+          REQUIRE(audio.Submit(*stream, Constant(0.8f)));
         }
         for (int i = 0; i < 8; ++i) {
           REQUIRE(audio.Submit(*stream, Constant(0.25f)));
@@ -551,8 +596,8 @@ REX_TEST_CASE("peak guard after two periods", "[apu]") {
           ++k;
         }
         REQUIRE(k + 7 < blocks.size());
-        CHECK(Peak(blocks[k], 6, 0) >= 0.99f);
-        CHECK(At(blocks[k + 1], 6, 0, 0) > 0.9f);
+        CHECK(Peak(blocks[k], 6, 0) >= 0.79f);
+        CHECK(At(blocks[k + 1], 6, 0, 0) > 0.7f);
         CHECK(Near(At(blocks[k + 1], 6, 0, rex::apu::kAudioChannelSamples - 1), 0.0f, 0.01f));
         for (size_t i = k + 2; i < k + 8; ++i) {
           CHECK(Peak(blocks[i], 6, 0) == 0.0f);

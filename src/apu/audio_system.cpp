@@ -73,6 +73,7 @@ struct AudioSystem::State {
 
   std::array<MixSlot, kMaxStreams> mix_slots;
   f32 master_applied = 1.0f;
+  Limiter limiter;
   bool device_open = false;
   bool reopen_failed = false;
   u32 reopen_wait = 0;
@@ -256,6 +257,7 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
       MixStereo(s.out.data(), s.planar.data(), rex::apu::kAudioChannelSamples, StereoWeights{},
                 constant_gain);
     }
+    s.limiter.Apply(s.out.data(), rex::apu::kAudioChannelSamples, out_channels);
     s.out_channels = out_channels;
     s.out_samples = out_channels * rex::apu::kAudioChannelSamples;
     s.out_pos = 0;

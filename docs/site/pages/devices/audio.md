@@ -44,6 +44,8 @@ The host audio device requests samples at its own pace. For each request the aud
 - It applies `apu.gain`, and mutes the output when `apu.mute` is on, or when `apu.mute_unfocused` is on and the window has no focus.
 - It mixes down to the channels of the device, six for a surround device and two for stereo. With `apu.force_stereo` on, the device opens with two channels and the mix always folds to stereo.
 - On a surround device it scales the center, surround and LFE channels by `apu.center`, `apu.surround` and `apu.lfe`. The fold to stereo does not read the three settings.
+- The fold to stereo keeps the front channels at their own level and adds the center and surround channels at -3 dB, without the LFE channel.
+- On both kinds of device, a limiter turns down whatever would pass -1 dBFS, so loud moments and an `apu.gain` above 1 don't clip.
 
 `IAudioSystem::GetOutputChannels` returns the channel count of the open device, and 2 while no device is open.
 

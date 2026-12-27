@@ -18,7 +18,7 @@ void MixSurround(f32* output, const f32* planar, size_t count, const SurroundWei
     f32* out = output + channel;
     const f32 weight = level[channel];
     for (size_t n = 0; n < count; ++n) {
-      out[n * 6] = std::clamp(in[n] * weight, -1.0f, 1.0f);
+      out[n * 6] = in[n] * weight;
     }
   }
 }
@@ -36,9 +36,33 @@ void MixStereo(f32* output, const f32* planar, size_t count, const StereoWeights
     const f32 mid = fc[n] * weights.center + lf[n] * weights.lfe;
     const f32 left = (fl[n] + mid + bl[n] * weights.surround) * scale;
     const f32 right = (fr[n] + mid + br[n] * weights.surround) * scale;
-    output[n * 2] = std::clamp(left, -1.0f, 1.0f);
-    output[n * 2 + 1] = std::clamp(right, -1.0f, 1.0f);
+    output[n * 2] = left;
+    output[n * 2 + 1] = right;
   }
+}
+
+void Limiter::Apply(f32* samples, size_t count, size_t channels) {
+  f32 gain = gain_;
+  for (size_t n = 0; n < count; ++n) {
+    f32* sample = samples + n * channels;
+    f32 peak = 0.0f;
+    for (size_t channel = 0; channel < channels; ++channel) {
+      peak = std::max(peak, std::fabs(sample[channel]));
+    }
+    gain += (1.0f - gain) * kRelease;
+    // In float the steps round away short of 1, which would leave the output a little low for good.
+    if (gain > 0.999f) {
+      gain = 1.0f;
+    }
+    if (peak * gain > kCeiling) {
+      gain = kCeiling / peak;
+    }
+    for (size_t channel = 0; channel < channels; ++channel) {
+      // The clamp only takes off the last bit a rounded product can be over by.
+      sample[channel] = std::clamp(sample[channel] * gain, -kCeiling, kCeiling);
+    }
+  }
+  gain_ = gain;
 }
 
 void RampGain(f32* planar, size_t count, f32 from, f32 to) {

@@ -28,21 +28,22 @@ struct SurroundWeights {
 
 /**
  * Weights for folding to a stereo device. The front channels have an implicit weight of 1.
- * The defaults follow ITU-R BS.775 without the LFE.
+ * The defaults follow ITU-R BS.775 without the LFE. The fold is not turned down to make room for
+ * all channels peaking at once, which would cost 4.6 dB all the time: Limiter holds those peaks.
  */
 struct StereoWeights {
   f32 center = 0.70710678f;
   f32 surround = 0.70710678f;
   f32 lfe = 0.0f;
-  f32 scale = 0.58578644f;
+  f32 scale = 1.0f;
 };
 
 /** Periods a stream may stay over apu.peak_limit before the guard silences it. */
 inline constexpr u32 kPeakPeriods = 2;
 
 /**
- * Interleaves six sequential channels with the surround weights and gain applied. Results are
- * clamped to the range -1 to 1.
+ * Interleaves six sequential channels with the surround weights and gain applied. Results may
+ * pass the range -1 to 1, so give them to a Limiter before the device.
  *
  * @param output Interleaved output, six floats per sample.
  * @param planar Sequential input, six channels of count samples.
@@ -54,8 +55,8 @@ void MixSurround(f32* output, const f32* planar, size_t count, const SurroundWei
                  f32 gain);
 
 /**
- * Folds six sequential channels to interleaved stereo with the gain applied. Results are clamped
- * to the range -1 to 1.
+ * Folds six sequential channels to interleaved stereo with the gain applied. Results may pass
+ * the range -1 to 1, so give them to a Limiter before the device.
  *
  * @param output Interleaved output, two floats per sample.
  * @param planar Sequential input, six channels of count samples.
@@ -65,6 +66,30 @@ void MixSurround(f32* output, const f32* planar, size_t count, const SurroundWei
  */
 void MixStereo(f32* output, const f32* planar, size_t count, const StereoWeights& weights,
                f32 gain);
+
+/**
+ * Keeps interleaved output at or under kCeiling by turning it down, instead of cutting the tops
+ * off the waveform. The gain falls at once on a peak, is the same for every channel of a sample
+ * and comes back over about a tenth of a second. Output that stays under the ceiling is not
+ * changed. It looks at no later samples, so it adds no delay.
+ */
+class Limiter {
+ public:
+  /** The highest sample that leaves, -1 dBFS. */
+  static constexpr f32 kCeiling = 0.89125094f;
+  /** The share of the way back to full gain that one sample takes, 100 ms at 48 kHz. */
+  static constexpr f32 kRelease = 1.0f / 4800.0f;
+
+  /**
+   * @param samples Interleaved samples, changed in place.
+   * @param count Samples per channel.
+   * @param channels Channels in one sample.
+   */
+  void Apply(f32* samples, size_t count, size_t channels);
+
+ private:
+  f32 gain_ = 1.0f;
+};
 
 /**
  * Multiplies six sequential channels by a gain that moves in equal steps to the new level,
