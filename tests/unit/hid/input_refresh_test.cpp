@@ -3,10 +3,10 @@
  * @brief       The input system lists the devices of its drivers only after a driver's revision
  *              moves, not on every call the title makes.
  *
- * The title asks about every user several times a frame (capabilities, state, vibration, keystroke),
- * and a device list almost never changes. Listing the devices means asking every driver, and the
- * SDL driver takes SDL's global joystick lock for each pad, so doing it on every call cost the
- * session real time (about eight listings a frame on the v0.10 line, which the held
+ * The title asks about every user several times a frame (capabilities, state, vibration,
+ * keystroke), and a device list almost never changes. Listing the devices means asking every
+ * driver, and the SDL driver takes SDL's global joystick lock for each pad, so doing it on every
+ * call cost the session real time (about eight listings a frame on the v0.10 line, which the held
  * perf/input-refresh-on-change branch removed). v0.11 has the same rule in its own form: a driver
  * answers IInputDriver::GetDeviceRevision, and InputSystem lists the devices when a revision moved.
  * These tests keep that rule from slipping back to a listing per call.
@@ -34,7 +34,9 @@ constexpr rex::hid::KeystrokeSource kAllSources =
 
 /** Plugs a pad into a fake driver and moves the driver's revision, as a real driver does. */
 void Plug(int driver, u64 id, u16 buttons = 0) {
-  g_fake[driver].devices.push_back(MakePad(id, -1));
+  // These pads come in with buttons already held: they are XInput pads (in a slot past the four
+  // users, which gives them no user of their own), whose first reading counts.
+  g_fake[driver].devices.push_back(MakePad(id, static_cast<i32>(100 + id)));
   g_fake[driver].states[id] = Buttons(buttons);
   g_fake[driver].revision++;
 }

@@ -111,6 +111,102 @@ REX_TEST_CASE("two pads with ids reversed against the slots keep their users", "
   });
 }
 
+REX_TEST_CASE("a stick nobody holds at its end is ignored until it is moved", "[hid]") {
+  g_fake = {};
+  Run(
+      "fake_a",
+      [](rex::hid::IInputSystem& input) {
+        // A pad in the player's hands, and a device with no feeder: it connects reading nothing and
+        // then its right stick sits in the corner.
+        g_fake[0].devices = {MakePad(1, -1, "pad"), MakePad(2, -1, "idle")};
+        g_fake[0].states = {{1, {}}, {2, {}}};
+        ++g_fake[0].revision;
+        REQUIRE(input.GetState(0));
+        g_fake[0].states[2].thumb_ly = -1;
+        REQUIRE(input.GetState(0));
+        g_fake[0].states[2].thumb_rx = -32768;
+        g_fake[0].states[2].thumb_ry = 32767;
+        auto read = input.GetState(0);
+        REQUIRE(read);
+        CHECK(read->state.thumb_rx == 0);
+        CHECK(read->state.thumb_ry == 0);
+
+        // The player's own stick goes through, all the way.
+        g_fake[0].states[1].thumb_rx = 20000;
+        read = input.GetState(0);
+        CHECK(read->state.thumb_rx == 20000);
+        g_fake[0].states[1].thumb_rx = 32767;
+        CHECK(input.GetState(0)->state.thumb_rx == 32767);
+        g_fake[0].states[1].thumb_rx = 0;
+
+        // Fed by a program, the other counts from then on, ends and all.
+        g_fake[0].states[2].thumb_rx = 0;
+        g_fake[0].states[2].thumb_ry = 0;
+        REQUIRE(input.GetState(0));
+        g_fake[0].states[2].thumb_rx = -32768;
+        CHECK(input.GetState(0)->state.thumb_rx == -32768);
+      },
+      /*shared=*/true);
+}
+
+REX_TEST_CASE("what a pad holds as it connects waits to be moved", "[hid]") {
+  g_fake = {};
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, -1)};
+    rex::hid::PadState held;
+    held.buttons = rex::hid::kPadA;
+    held.right_trigger = 255;
+    held.thumb_lx = 32767;
+    held.thumb_ly = 12000;  // short of the end: passes as it is
+    g_fake[0].states = {{1, held}};
+    g_fake[0].presses[1] = rex::hid::kPadA;
+    ++g_fake[0].revision;
+    auto read = input.GetState(0);
+    REQUIRE(read);
+    CHECK(read->state.buttons == 0);
+    CHECK(read->state.right_trigger == 0);
+    CHECK(read->state.thumb_lx == 0);
+    CHECK(read->state.thumb_ly == 12000);
+    CHECK(input.TakePadPresses(0).value_or(0) == 0);
+
+    g_fake[0].states[1] = {};
+    REQUIRE(input.GetState(0));
+    g_fake[0].states[1] = held;
+    read = input.GetState(0);
+    CHECK(read->state.buttons == rex::hid::kPadA);
+    CHECK(read->state.right_trigger == 255);
+    CHECK(read->state.thumb_lx == 32767);
+
+    // Another pad arriving does not start this one over.
+    g_fake[0].devices.push_back(MakePad(2, -1));
+    g_fake[0].states[2] = {};
+    ++g_fake[0].revision;
+    CHECK(input.GetState(0)->state.thumb_lx == 32767);
+
+    // Plugged in again, it starts over.
+    g_fake[0].devices = {MakePad(3, -1)};
+    g_fake[0].states = {{3, held}};
+    ++g_fake[0].revision;
+    CHECK(input.GetState(0)->state.thumb_lx == 0);
+  });
+}
+
+REX_TEST_CASE("an XInput pad is read as it is from the start", "[hid]") {
+  g_fake = {};
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    rex::hid::PadState held;
+    held.buttons = rex::hid::kPadA;
+    held.thumb_lx = -32768;
+    g_fake[0].states = {{1, held}};
+    ++g_fake[0].revision;
+    auto read = input.GetState(0);
+    REQUIRE(read);
+    CHECK(read->state.buttons == rex::hid::kPadA);
+    CHECK(read->state.thumb_lx == -32768);
+  });
+}
+
 REX_TEST_CASE("guide masked when off", "[hid]") {
   Run("fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};

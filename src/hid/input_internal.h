@@ -47,6 +47,43 @@ inline constexpr u16 kKeystrokeCtrl = 0x0010;
 inline constexpr u16 kKeystrokeAlt = 0x0020;
 inline constexpr u16 kKeystrokeValidUnicode = 0x1000;
 
+/**
+ * Keeps the controls of one pad that nobody has touched out of the merge. Some devices report a
+ * stick at the end of its travel while nothing holds it (a vJoy device with no feeder program), and
+ * the merge takes the larger deflection, so such a device would steer for the pad in the player's
+ * hands. Not for XInput pads, whose readings are the hardware's from the first one.
+ *
+ * A stick axis at an end counts for nothing until that axis has been seen well away from where it
+ * was first read, or back from the end. A trigger or a button held at the first reading counts for
+ * nothing until it has moved or been let go. The SDL driver's readings start empty and fill in as
+ * the pad reports, so with it this last part seldom applies; the stick rule does not depend on it.
+ * Everything else passes through unchanged.
+ */
+class TouchGate {
+ public:
+  /**
+   * Changes a reading in place.
+   *
+   * @return True while something of this reading is being kept out.
+   */
+  bool Apply(rex::hid::PadState& state);
+
+  /** Takes the held buttons out of a set of presses. Valid after Apply. */
+  u16 FilterButtons(u16 buttons) const { return static_cast<u16>(buttons & ~held_buttons_); }
+
+ private:
+  bool ApplyAxis(u32 index, i16 first, i16& value);
+  bool ApplyTrigger(bool& held, u8 first, u8& value);
+
+  bool started_ = false;
+  rex::hid::PadState first_;
+  u8 pinned_ = 0; /**< Axes that have been at an end, one bit each. */
+  u8 live_ = 0;   /**< Axes that count whatever they read. */
+  u16 held_buttons_ = 0;
+  bool held_left_ = false;
+  bool held_right_ = false;
+};
+
 /** A pad inside the merged list, with the source that reported it and its ID there. */
 struct DeviceKey {
   u32 source = 0;
@@ -62,6 +99,9 @@ struct Device {
   bool counts = true;     /**< Counts as a connected pad of its user. */
   u16 seen_buttons = 0;   /**< The last observed levels and consumed press edges. */
   u32 ordinal = 0;
+  TouchGate gate;
+  bool said_ignored = false; /**< The log has said that something of it is kept out. */
+  bool said_used = false;    /**< The log has said that it is listened to. */
 };
 
 /**

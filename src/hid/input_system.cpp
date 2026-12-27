@@ -183,6 +183,9 @@ void InputSystem::State::RefreshDevicesLocked(std::vector<ConnectionEvent>& even
   for (detail::Device& device : seen) {
     if (const detail::Device* old = FindDeviceLocked(device.key)) {
       device.seen_buttons = old->seen_buttons;
+      device.gate = old->gate;
+      device.said_ignored = old->said_ignored;
+      device.said_used = old->said_used;
     }
   }
   for (const detail::Device& old : devices) {
@@ -274,6 +277,27 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
     if (!state) {
       continue;
     }
+    const auto found = std::ranges::find(devices, key, &detail::Device::key);
+    detail::Device* device = found == devices.end() ? nullptr : &*found;
+    // Keyboard and mouse and XInput pads say what is so from their first reading.
+    const bool gated =
+        device != nullptr && !device->synthetic && device->pad.identity.xinput_slot < 0;
+    if (gated) {
+      const bool kept_out = device->gate.Apply(*state);
+      if (kept_out && !device->said_ignored) {
+        device->said_ignored = true;
+        REXHID_INFO(
+            "Controller \"{}\" (0x{:04X}:0x{:04X}) reports something held since it connected. That "
+            "part is ignored until it is moved or let go.",
+            device->pad.name, device->pad.info.vendor, device->pad.info.product);
+      }
+    }
+    if (device != nullptr && !device->synthetic && !device->said_used &&
+        !detail::IsNeutral(*state)) {
+      device->said_used = true;
+      REXHID_INFO("Controller \"{}\" (0x{:04X}:0x{:04X}) has been used and is listened to.",
+                  device->pad.name, device->pad.info.vendor, device->pad.info.product);
+    }
     const bool neutral = key.source == keyboard_mouse_source
                              ? !IsActive()
                              : !focused.load(std::memory_order_relaxed) &&
@@ -283,15 +307,15 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
     }
     active.Observe(user, key, *state);
     u16 pressed = sources[key.source]->TakeDevicePresses(key.id);
-    for (detail::Device& device : devices) {
-      if (device.key == key) {
-        // An edge may arrive after the state snapshot. Remember it for the next
-        // level check, which would otherwise synthesize the same edge.
-        const u16 reported_buttons = static_cast<u16>(state->buttons | pressed);
-        pressed |= static_cast<u16>(state->buttons & ~device.seen_buttons);
-        device.seen_buttons = reported_buttons;
-        break;
+    if (device != nullptr) {
+      if (gated) {
+        pressed = device->gate.FilterButtons(pressed);
       }
+      // An edge may arrive after the state snapshot. Remember it for the next
+      // level check, which would otherwise synthesize the same edge.
+      const u16 reported_buttons = static_cast<u16>(state->buttons | pressed);
+      pressed |= static_cast<u16>(state->buttons & ~device->seen_buttons);
+      device->seen_buttons = reported_buttons;
     }
     if (ui_blocks.load() == 0 && !neutral) {
       presses[user] |= pressed;
