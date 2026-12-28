@@ -242,6 +242,7 @@ void XMAContext::Release() {
   std::lock_guard<std::mutex> lock(lock_);
   REX_ASSERT(IsAllocated());
 
+  SetEnabled(false);
   SetAllocated(false);
   ResetDecoderState();
   auto context_ptr = GetAddressSpace()->TranslateVirtual(GetGuestPtr());

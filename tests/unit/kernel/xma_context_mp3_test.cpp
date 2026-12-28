@@ -370,6 +370,95 @@ REX_TEST_CASE("An XMA context disabled while a kick waits for its lock does not 
   CHECK_FALSE(sound);
 }
 
+REX_TEST_CASE("A released XMA context forgets its enabled bit across reallocation",
+              "[kernel][xma]") {
+  rex::test::KernelFixture fixture;
+  auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
+  const rex::u32 ctx_addr = AllocContextMemory(memory, sizeof(rex::kernel::XMA_CONTEXT_DATA));
+  XMAContext context;
+  REQUIRE(context.Setup(0, memory, ctx_addr) == 0);
+  const rex::u32 in_addr = AllocContextMemory(memory, XMAContext::kBytesPerPacket);
+  constexpr rex::u32 kOutBytes = 31 * XMAContext::kOutputBytesPerBlock;
+  const rex::u32 out_addr = AllocContextMemory(memory, kOutBytes);
+  const rex::u32 in_phys = memory->GetPhysicalAddress(in_addr);
+  const rex::u32 out_phys = memory->GetPhysicalAddress(out_addr);
+  REQUIRE(in_phys != UINT32_MAX);
+  REQUIRE(out_phys != UINT32_MAX);
+  const auto packet = Mp3TonePacket();
+  std::memcpy(memory->TranslateVirtual(in_addr), packet.data(), packet.size());
+
+  rex::kernel::XMA_CONTEXT_DATA init(memory->TranslateVirtual(ctx_addr));
+  init.input_buffer_0_ptr = in_phys;
+  init.input_buffer_0_packet_count = 1;
+  init.input_buffer_0_valid = 1;
+  init.input_buffer_read_offset = XMAContext::kBitsPerPacketHeader;
+  init.output_buffer_ptr = out_phys;
+  init.output_buffer_block_count = 31;
+  init.output_buffer_read_offset = 0;
+  init.output_buffer_write_offset = 0;
+  init.output_buffer_valid = 1;
+  init.subframe_decode_count = 1;
+  init.sample_rate = 2;
+  init.is_stereo = 0;
+  init.current_buffer = 0;
+  init.error_status = 0;
+  init.Store(memory->TranslateVirtual(ctx_addr));
+  context.SetAllocated(true);
+  context.Enable();
+
+  g_work_hook_entered.store(false, std::memory_order_release);
+  g_work_hook_release.store(false, std::memory_order_release);
+  WorkHookGuard reset_hook;
+  XMAContext::SetWorkPreLockHookForTesting(WaitAtWorkPreLockHook);
+  std::atomic<bool> work_done{false};
+  std::atomic<bool> work_result{false};
+  std::thread worker([&] {
+    work_result.store(context.Work(), std::memory_order_release);
+    work_done.store(true, std::memory_order_release);
+  });
+  bool reached_hook = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!(reached_hook = g_work_hook_entered.load(std::memory_order_acquire)) &&
+         !work_done.load(std::memory_order_acquire) &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  if (!reached_hook) {
+    g_work_hook_release.store(true, std::memory_order_release);
+    worker.join();
+    XMAContext::SetWorkPreLockHookForTesting(nullptr);
+    FAIL("the worker did not reach the Work pre-lock hook");
+    return;
+  }
+
+  // Release and allocate again while the worker still holds the old enabled bit.
+  context.Release();
+  CHECK_FALSE(context.IsAllocated());
+  CHECK_FALSE(context.IsEnabled());
+  context.SetAllocated(true);
+  CHECK_FALSE(context.IsEnabled());
+  g_work_hook_release.store(true, std::memory_order_release);
+  worker.join();
+  CHECK(work_done.load(std::memory_order_acquire));
+  CHECK_FALSE(work_result.load(std::memory_order_acquire));
+  XMAContext::SetWorkPreLockHookForTesting(nullptr);
+  const rex::kernel::XMA_CONTEXT_DATA after_release(memory->TranslateVirtual(ctx_addr));
+  CHECK(after_release.output_buffer_write_offset == 0);
+  bool sound = false;
+  const rex::u8* out = memory->TranslateVirtual<rex::u8*>(out_addr);
+  for (rex::u32 i = 0; i < kOutBytes; ++i) {
+    if (out[i] != 0) sound = true;
+  }
+  CHECK_FALSE(sound);
+
+  // One new kick after reallocation decodes again.
+  init.Store(memory->TranslateVirtual(ctx_addr));
+  context.Enable();
+  CHECK(context.Work());
+  const rex::kernel::XMA_CONTEXT_DATA after_kick(memory->TranslateVirtual(ctx_addr));
+  CHECK(after_kick.output_buffer_write_offset != 0);
+}
+
 namespace {
 
 constexpr rex::u32 kPairChunkPackets = 2;
