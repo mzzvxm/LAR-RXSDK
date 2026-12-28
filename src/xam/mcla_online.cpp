@@ -176,6 +176,10 @@ void ReportUnknownToServer() {
   OnlineClient::Get().ReportUnknown();
 }
 
+void LeaveOnline() {
+  OnlineClient::Get().Leave();
+}
+
 void OnlineClient::SetReconnectTiming(ReconnectTiming timing) {
   std::lock_guard<std::mutex> lock(mutex_);
   reconnect_timing_ = timing;
@@ -569,6 +573,17 @@ void OnlineClient::EnsureStarted() {
 
 void OnlineClient::Shutdown() {
   std::lock_guard<std::mutex> start_lock(start_mutex_);
+  ShutdownLocked();
+  std::lock_guard<std::mutex> lock(mutex_);
+  failed_lookup_endpoint_.clear();
+  online_version_.reset();
+  room_intent_ = RoomIntent::kClear;
+  dropped_deliveries_ = 0;
+}
+
+void OnlineClient::Leave() {
+  std::lock_guard<std::mutex> start_lock(start_mutex_);
+  Unregister();
   ShutdownLocked();
   std::lock_guard<std::mutex> lock(mutex_);
   failed_lookup_endpoint_.clear();

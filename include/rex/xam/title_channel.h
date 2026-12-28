@@ -29,6 +29,11 @@ REX_XAM_API void SetTitleMessageHandler(TitleMessageHandler handler, void* conte
 // answered it (offline, or the server never answered). Any thread.
 REX_XAM_API bool SendTitleMessage(uint8_t type, const void* body, size_t len);
 
+// Leaves the relay cleanly: the server drops this player as a peer at once and the client's
+// connection and its threads stop. The title's own sockets are not touched; the next online use
+// starts the client again. Any thread.
+REX_XAM_API void LeaveOnline();
+
 // Match EncodeRoomMarker in rooms_protocol.h: capability in bit 0,
 // intent in bits 1 and 2. Map the game's 0/1/2 intents by name. Casting
 // pending (1) to this enum selects kOpen and opens the gate.

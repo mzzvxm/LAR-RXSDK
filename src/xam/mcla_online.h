@@ -98,6 +98,8 @@ class OnlineClient {
   // made while sockets are open waits for them to close and is logged once.
   void EnsureStarted();
   void Shutdown();
+  // Tell the relay this peer is gone, then stop the client (a clean Shutdown).
+  void Leave();
 
   // From bind(): register this instance as a peer (assigns a virtual ip) and
   // remember the match socket so relayed packets can be queued onto it.
