@@ -1315,6 +1315,23 @@ class PosixCondition<Thread> : public PosixConditionBase {
 #if defined(__APPLE__)
     // macOS has no sigqueue, so pthread_kill delivers the signal without the sigval payload.
     int result = pthread_kill(thread_, GetSystemSignal(SignalType::kThreadUserCallback));
+#elif defined(__ANDROID__)
+    // pthread_sigqueue is API 29; send the same queued signal with the Linux syscall, which every
+    // kernel Android ships has, to the thread's tid.
+    sigval value{};
+    value.sival_ptr = this;
+    const int signal = GetSystemSignal(SignalType::kThreadUserCallback);
+    siginfo_t info{};
+    info.si_signo = signal;
+    info.si_code = SI_QUEUE;
+    info.si_pid = getpid();
+    info.si_uid = getuid();
+    info.si_value = value;
+    int result = static_cast<int>(syscall(__NR_rt_tgsigqueueinfo, getpid(),
+                                          pthread_gettid_np(thread_), signal, &info));
+    if (result != 0) {
+      result = errno;
+    }
 #else
     sigval value{};
     value.sival_ptr = this;
