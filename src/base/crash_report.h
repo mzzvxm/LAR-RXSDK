@@ -41,6 +41,8 @@ struct FaultReport {
   std::string_view access;
   /** Registers, or null when none were captured. */
   const HostThreadContext* context = nullptr;
+  /** True when a fatal signal handler is writing the report. */
+  bool from_signal = false;
 };
 
 /** Takes the report guard. */
@@ -87,10 +89,18 @@ std::string_view DescribeCode(u64 address, std::span<char> out);
  */
 bool IsReadable(u64 address, u64 size);
 
-/** Writes up to 32 frames of the calling thread. */
-void LogBacktrace();
+/** Writes up to 32 frames of the calling thread. Signal reports on Android skip it. */
+void LogBacktrace(bool from_signal);
 
 void WriteBacktraceFrame(u32 index, u64 address);
+
+#if !REX_PLATFORM_WIN32
+/** Replaces the backtrace function used by reports, for tests. Null restores the platform default. */
+REX_API void SetBacktraceFunctionForTest(int (*backtrace)(void**, int));
+
+/** Sets whether a signal report may call backtrace, for tests. Defaults to the platform rule. */
+REX_API void SetSignalBacktraceAllowedForTest(bool allowed);
+#endif
 
 /**
  * @return Ok, or a Platform error.

@@ -146,7 +146,7 @@ std::string_view DescribeCode(u64 address, std::span<char> out) {
   return {out.data(), std::min(static_cast<size_t>(result.size), out.size())};
 }
 
-void LogBacktrace() {
+void LogBacktrace(bool /*from_signal*/) {
   void* frames[kBacktraceFrames] = {};
   const u16 count = RtlCaptureStackBackTrace(0, kBacktraceFrames, frames, nullptr);
   for (u16 i = 0; i < count; ++i) {

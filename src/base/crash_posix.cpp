@@ -284,6 +284,7 @@ void ReportFatalSignal(int signal_number, siginfo_t* info, void* signal_context)
   detail::FaultReport fault;
   fault.kind = SignalName(signal_number);
   fault.code = static_cast<u64>(signal_number);
+  fault.from_signal = true;
   fault.pc = has_context ? ContextPC(context) : 0;
   fault.context = has_context ? &context : nullptr;
   if (info && signal_number != SIGABRT) {
@@ -386,11 +387,30 @@ using BacktraceFn = int (*)(void**, int);
 // Bionic exports backtrace() only from API 33. Look it up when the reporter is installed so older
 // releases skip the backtrace and keep the faulting PC and registers from the signal.
 BacktraceFn g_backtrace = nullptr;
+// Bionic's backtrace enters the unwinder, which is not async-signal-safe. Signal reports use the
+// saved context only; ordinary reports outside a handler may still print a backtrace.
+bool g_signal_backtrace_allowed = false;
 #else
 BacktraceFn g_backtrace = &backtrace;
+bool g_signal_backtrace_allowed = true;
 #endif
 
-void LogBacktrace() {
+void SetBacktraceFunctionForTest(int (*backtrace)(void**, int)) {
+#if REX_PLATFORM_ANDROID
+  g_backtrace = backtrace;
+#else
+  g_backtrace = backtrace ? backtrace : &::backtrace;
+#endif
+}
+
+void SetSignalBacktraceAllowedForTest(bool allowed) {
+  g_signal_backtrace_allowed = allowed;
+}
+
+void LogBacktrace(bool from_signal) {
+  if (from_signal && !g_signal_backtrace_allowed) {
+    return;
+  }
   if (!g_backtrace) {
     return;
   }

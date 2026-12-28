@@ -11,6 +11,8 @@
 
 #include "rex_test.h"
 
+#include <filesystem>
+
 #include <rex/platform.h>
 
 #include "crash_child_runner.h"
@@ -173,3 +175,21 @@ REX_TEST_CASE("The describer text is part of the report", "[base][crash][crash_r
   CHECK(result.status != 0);
   CHECK(result.Has("crash child describer 0"));
 }
+
+#if !REX_PLATFORM_WIN32
+REX_TEST_CASE("A signal report does not call the Android rule's unwinder; an ordinary report may",
+              "[base][crash][crash_report]") {
+  const auto marker =
+      std::filesystem::temp_directory_path() / "rex-crash-backtrace-called.txt";
+  std::filesystem::remove(marker);
+  const auto signal = RunChild("unwinder-signal");
+  CHECK(signal.status != 0);
+  CHECK(signal.WasReported());
+  CHECK_FALSE(std::filesystem::exists(marker));
+  const auto ordinary = RunChild("unwinder-ordinary");
+  CHECK(ordinary.status == 0);
+  CHECK(ordinary.Has("crash child ordinary unwinder"));
+  CHECK(std::filesystem::exists(marker));
+  std::filesystem::remove(marker);
+}
+#endif

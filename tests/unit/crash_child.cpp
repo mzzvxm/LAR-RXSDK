@@ -41,10 +41,14 @@
 #include <rex/ppc/stack.h>
 #include <rex/kernel/heap.h>
 
+#include "base/crash_report.h"
 #include "base/module_group.h"
 
 #if REX_PLATFORM_WIN32
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 extern "C" int FaultInScope(volatile int* address);
@@ -126,6 +130,24 @@ rex::u32 DescribeForCrashChild(rex::u64 address, std::span<char> out) {
                                                 "crash child describer {}", address)
                                    .size);
 }
+
+#if !REX_PLATFORM_WIN32
+std::string g_backtrace_marker;
+
+int FakeBacktrace(void** frames, int count) {
+  const int fd = open(g_backtrace_marker.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+  if (fd >= 0) {
+    constexpr char kLine[] = "called\n";
+    (void)write(fd, kLine, sizeof(kLine) - 1);
+    close(fd);
+  }
+  if (count > 0) {
+    frames[0] = reinterpret_cast<void*>(&FakeBacktrace);
+    return 1;
+  }
+  return 0;
+}
+#endif
 
 std::atomic<bool> g_fault_other_thread{false};
 
@@ -501,6 +523,23 @@ int Run(std::string_view mode) {
       WriteNull();
     }).detach();
     WriteNull();
+#if !REX_PLATFORM_WIN32
+  } else if (mode == "unwinder-signal" || mode == "unwinder-ordinary") {
+    g_backtrace_marker =
+        (std::filesystem::temp_directory_path() / "rex-crash-backtrace-called.txt").string();
+    rex::platform::detail::SetBacktraceFunctionForTest(&FakeBacktrace);
+    rex::platform::detail::SetSignalBacktraceAllowedForTest(false);
+    if (mode == "unwinder-ordinary") {
+      rex::platform::detail::UseRawOutput();
+      if (!rex::platform::detail::BeginReport()) {
+        return 8;
+      }
+      rex::platform::detail::ReportMessage("crash child ordinary unwinder");
+      rex::platform::detail::EndReport();
+      return 0;
+    }
+    WriteNull();
+#endif
   }
   return 4;
 }

@@ -245,7 +245,7 @@ void ReportFault(const FaultReport& fault) {
     log::GetLoggerInstance().TryFlush(kLogTimeout);
   }
   Line("backtrace:");
-  LogBacktrace();
+  LogBacktrace(fault.from_signal);
 }
 
 void ReportMessage(std::string_view message) {
@@ -254,7 +254,7 @@ void ReportMessage(std::string_view message) {
   DescribeAddress(0);
   log::GetLoggerInstance().TryFlush(kLogTimeout);
   Line("backtrace:");
-  LogBacktrace();
+  LogBacktrace(false);
 }
 
 void EndReport() {
