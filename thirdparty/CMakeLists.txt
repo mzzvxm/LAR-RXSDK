@@ -85,6 +85,8 @@ target_include_directories(
   tomlplusplus SYSTEM INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/tomlplusplus/include>
                                 $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
+# Keep the TOML 1.0.0 grammar the previous release accepted: 3.5 defaults to 1.1.0.
+target_compile_definitions(tomlplusplus INTERFACE TOML_LANG_MINOR=0)
 
 # simde - SIMD Everywhere (header-only, git submodule)
 add_library(simde INTERFACE)

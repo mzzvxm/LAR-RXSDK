@@ -16,7 +16,7 @@ The configure fails when a folder or submodule in `thirdparty` has no row in the
 | glslang | submodule | [KhronosGroup/glslang](https://github.com/KhronosGroup/glslang) 16.6.0 | BSD-3-Clause and others | `glslang/LICENSE.txt` | `rexgpu-xenos-vulkan` | attribution |
 | FFmpeg | submodule | [wmarti/FFmpeg](https://github.com/wmarti/FFmpeg) n4.4-22-g0604b464c7 | LGPL-2.1-or-later | `FFmpeg/COPYING.LGPLv2.1`, `FFmpeg/LICENSE.md` | `rexkernel` | license text, library source, relinking allowed |
 | ffmpeg-overlay | vendored | the codec, parser and filter lists of the FFmpeg configure, and a `config.h` that turns the MP3 decoder on for macOS and ARM64 | LGPL-2.1-or-later | as FFmpeg | `rexkernel` | as FFmpeg |
-| tomlplusplus | submodule | [marzer/tomlplusplus](https://github.com/marzer/tomlplusplus) v3.4.0 | MIT | `tomlplusplus/LICENSE` | SDK libraries, `rexglue` tool | attribution |
+| tomlplusplus | submodule | [marzer/tomlplusplus](https://github.com/marzer/tomlplusplus) v3.5.2 | MIT | `tomlplusplus/LICENSE` | SDK libraries, `rexglue` tool | attribution |
 | simde | submodule | [simd-everywhere/simde](https://github.com/simd-everywhere/simde) v0.8.2 | MIT | `simde/COPYING` | SDK libraries, installed headers | attribution |
 | xxHash | submodule | [Cyan4973/xxHash](https://github.com/Cyan4973/xxHash) v0.8.3 | BSD-2-Clause | `xxHash/LICENSE` | SDK libraries, `rexglue` tool | attribution |
 | catch2 | submodule | [catchorg/Catch2](https://github.com/catchorg/Catch2) v3.12.0 | BSL-1.0 | `catch2/LICENSE.txt` | tests only | none |
