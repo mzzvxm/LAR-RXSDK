@@ -18,6 +18,7 @@
 #include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/heap.h>
+#include <rex/kernel/types/thread.h>
 
 #include "kernel_fixture.h"
 #include "kernel/guest_stack.h"
@@ -83,6 +84,20 @@ void FiberBody(PPCContext& ctx, u8* base) {
   rexshim_SwitchToFiber(ctx, base);
 }
 
+std::atomic<bool> g_returning_fiber_ran{false};
+
+void ReturningFiberBody(PPCContext& ctx, u8* base) {
+  (void)base;
+  g_returning_fiber_ran = true;
+  // Leave state behind that differs from the caller's in every saved register and in the stack
+  // pointers, so only a restore of the caller's guest state passes.
+  Fill(ctx, 0xBAD, -1.0, 0xEE);
+  ctx.SetCR(0x12345678);
+  ctx.lr = 0x8200BEEF;
+  ctx.fpscr.StoreToHost(rex::ppc::kRoundUp);
+  // Return without switching away: FiberEntryPoint switches back to the main fiber.
+}
+
 }  // namespace
 
 REX_TEST_CASE("fibers: a switch away and back keeps the nonvolatile state", "[kernel][fibers]") {
@@ -143,6 +158,89 @@ REX_TEST_CASE("fibers: a switch away and back keeps the nonvolatile state", "[ke
     CHECK(memory->GetTitlePages() == used);
     rexshim_ConvertFiberToThread(ctx, base);
     ctx.fpscr.StoreToHost(rex::ppc::kRoundNearest);
+  });
+}
+
+REX_TEST_CASE("fibers: a fiber entry that returns restores the caller's guest state",
+              "[kernel][fibers]") {
+  g_returning_fiber_ran = false;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    PPCContext& ctx = c.GetContext();
+    auto* memory = StateOf(c.GetRuntime()).GetAddressSpace();
+    u8* base = memory->GetVirtualMembase();
+    ctx.r3.u64 = 0;
+    rexshim_ConvertThreadToFiber(ctx, base);
+    const u32 main_fiber = ctx.r3.u32;
+    CHECKED_ELSE(main_fiber != 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+
+    const u32 body = StateOf(c.GetRuntime()).GetFunctionDispatcher()->AllocateThunk(
+        &ReturningFiberBody, 0);
+    CHECKED_ELSE(body != 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 used = memory->GetTitlePages();
+    ctx.r3.u64 = 0;
+    ctx.r4.u64 = body;
+    ctx.r5.u64 = 0;
+    rexshim_CreateFiber(ctx, base);
+    const u32 fiber = ctx.r3.u32;
+    CHECKED_ELSE(fiber != 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    CHECK(memory->GetTitlePages() == used + 16);
+
+    auto* pcr = memory->TranslateVirtual<rex::kernel::X_KPCR*>(static_cast<u32>(ctx.r13.u64));
+    auto* kthread = memory->TranslateVirtual<rex::kernel::X_KTHREAD*>(
+        static_cast<u32>(pcr->prcb_data.current_thread));
+    const u32 saved_sp = ctx.r1.u32;
+    const u32 saved_stack_alloc_base = static_cast<u32>(kthread->stack_alloc_base);
+    const u32 saved_stack_base = static_cast<u32>(kthread->stack_base);
+    const u32 saved_stack_limit = static_cast<u32>(kthread->stack_limit);
+
+    Fill(ctx, 0x1234, 3.25, 0x5A);
+    ctx.SetCR(0x89ABCDEF);
+    ctx.lr = 0x82001234;
+    ctx.fpscr.StoreToHost(rex::ppc::kRoundDown);
+    ctx.r3.u64 = fiber;
+    rexshim_SwitchToFiber(ctx, base);
+
+    CHECK(g_returning_fiber_ran.load());
+    for (const auto reg : kGPRs) {
+      CHECK((ctx.*reg).u64 == 0x1234);
+    }
+    for (const auto reg : kFPRs) {
+      CHECK((ctx.*reg).f64 == 3.25);
+    }
+    for (const auto reg : kVRs) {
+      CHECK((ctx.*reg).u64[0] == 0x5A5A5A5A5A5A5A5Aull);
+      CHECK((ctx.*reg).u64[1] == 0x5A5A5A5A5A5A5A5Aull);
+    }
+    CHECK(ctx.GetCR() == 0x89ABCDEF);
+    CHECK(ctx.lr == 0x82001234);
+    CHECK(ctx.r1.u32 == saved_sp);
+    CHECK(ctx.fpscr.LoadFromHost() == rex::ppc::kRoundDown);
+    CHECK(static_cast<u32>(kthread->fiber_ptr) == main_fiber);
+    CHECK(static_cast<u32>(kthread->stack_alloc_base) == saved_stack_alloc_base);
+    CHECK(static_cast<u32>(kthread->stack_base) == saved_stack_base);
+    CHECK(static_cast<u32>(kthread->stack_limit) == saved_stack_limit);
+    CHECK(static_cast<u32>(pcr->stack_base_ptr) == saved_stack_base);
+    CHECK(static_cast<u32>(pcr->stack_end_ptr) == saved_stack_limit);
+
+    // The returned fiber stays allocated until the guest deletes it.
+    const auto info = c.GetRuntime().GetThreadRegistry().FindFiber(fiber);
+    CHECK(info.has_value());
+    CHECK(memory->GetTitlePages() == used + 16);
+    ctx.r3.u64 = fiber;
+    rexshim_DeleteFiber(ctx, base);
+    CHECK_FALSE(c.GetRuntime().GetThreadRegistry().FindFiber(fiber).has_value());
+    CHECK(memory->GetTitlePages() == used);
+    rexshim_ConvertFiberToThread(ctx, base);
   });
 }
 

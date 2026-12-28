@@ -32,6 +32,7 @@
 #include <rex/kernel/types/status.h>
 #include <rex/platform/thread.h>
 #include "kernel/guest_stack.h"
+#include "kernel/shim/fiber_return.h"
 #include <rex/kernel/thread_state.h>
 #include "kernel/title_state.h"
 #include "kernel/kernel.h"
@@ -73,16 +74,17 @@ struct FiberEntryData {
   TitleRuntime* runtime;
 };
 
-thread_local u32 t_deleted_fiber = 0;
+thread_local rex::kernel::detail::FiberSwitchState t_fiber_switch;
 
 static void FiberEntryPoint(void* raw_arg) {
   auto args = std::unique_ptr<FiberEntryData>(static_cast<FiberEntryData*>(raw_arg));
+  const u32 guest_fiber_addr = args->guest_fiber_addr;
   auto* thread = KernelThread::GetCallingThread();
   auto* mem = StateOf(*args->runtime).GetAddressSpace();
   PPCContext& ctx = *thread->GetThreadState()->GetContext();
   ctx.fpscr.SetCSR(ctx.fpscr.csr);
 
-  auto* fiber = mem->TranslateVirtual<X_FIBER_CONTEXT*>(args->guest_fiber_addr);
+  auto* fiber = mem->TranslateVirtual<X_FIBER_CONTEXT*>(guest_fiber_addr);
   ctx.r3.u64 = static_cast<u32>(fiber->fiber_data);
 #if !REX_PLATFORM_WIN32
   rex::platform::GetSEHThreadState().top = nullptr;
@@ -95,9 +97,17 @@ static void FiberEntryPoint(void* raw_arg) {
   }
   args.reset();
 
-  if (thread->GetMainFiber()) {
+  // The entry returned or a stop unwound out of it. Switch straight back to the main fiber; the
+  // main fiber's SwitchToFiber restores its guest state. Mark on every pass so switching to a
+  // returned fiber again brings control straight back to the main fiber too.
+  for (;;) {
+    auto* main_fiber = thread->GetMainFiber();
+    if (!main_fiber) {
+      break;
+    }
+    t_fiber_switch.MarkEntryReturned(guest_fiber_addr);
     REX_PROFILE_FIBER_LEAVE();
-    rex::platform::Fiber::SwitchTo(thread->GetMainFiber());
+    rex::platform::Fiber::SwitchTo(main_fiber);
   }
   REXKRNL_WARN("FiberEntryPoint: fiber function returned with no main fiber, terminating");
   std::terminate();
@@ -274,7 +284,7 @@ REX_SHIM_FN(DeleteFiber, void, MappedVoid lpFiber) {
     REXKRNL_DEBUG("DeleteFiber: self delete fiber={:#010x}", fiber_addr);
     auto self = runtime.GetThreadRegistry().FindFiber(fiber_addr);
     if (self && self->host_fiber != thread->GetMainFiber()) {
-      t_deleted_fiber = fiber_addr;
+      t_fiber_switch.MarkSelfDeleted(fiber_addr);
       thread->Exit(1);
       return;
     }
@@ -337,11 +347,14 @@ REX_SHIM_FN(SwitchToFiber, void, MappedVoid lpFiber) {
   rex::platform::GetSEHThreadState().top = scope;
 #endif
   ctx->fpscr.SetCSR(ctx->fpscr.csr);
-  if (t_deleted_fiber) {
-    ReleaseFiber(runtime, mem, std::exchange(t_deleted_fiber, 0u));
+  const auto completion = t_fiber_switch.Complete();
+  if (completion.deleted_fiber) {
+    ReleaseFiber(runtime, mem, completion.deleted_fiber);
+  }
+  if (completion.restore_caller) {
+    kthread->fiber_ptr = current_addr;
     if (current_addr) {
       auto* current_fiber = mem->TranslateVirtual<X_FIBER_CONTEXT*>(current_addr);
-      kthread->fiber_ptr = current_addr;
       ctx->RestoreNonVolatiles(current_fiber->register_save_area);
       ctx->SetCR(current_fiber->cr_save);
       ctx->lr = current_fiber->lr_save;
