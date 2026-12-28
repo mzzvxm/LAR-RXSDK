@@ -203,6 +203,59 @@ REX_TEST_CASE_METHOD(Fixture,
   CHECK(ReadText(*Open("game:\\a.txt").file) == "Xlpha\n");
 }
 
+REX_TEST_CASE_METHOD(Fixture,
+                     "Writing a file with another hard link in the write folder gives it its own file",
+                     "[filesystem][write_overlay]") {
+  const auto folder = GetTemp() / "writes";
+  WriteHost(folder / "a.txt", "shared");
+  std::error_code link_error;
+  std::filesystem::create_hard_link(folder / "a.txt", folder / "alias.txt", link_error);
+  REQUIRE_FALSE(link_error);
+  REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
+                                                   .vfs_overlays = {},
+                                                   .vfs_write_overlay = folder,
+                                                   .scratch_root = {},
+                                                   .update_root = {},
+                                                   .game_flags = MountFlags::kNone}));
+  CHECK(std::filesystem::equivalent(folder / "a.txt", folder / "alias.txt"));
+  {
+    auto writer = Open("game:\\a.txt", kReadWrite);
+    WriteGuest(*writer.file, "X", 0);
+  }
+  CHECK(ReadHost(folder / "a.txt") == "Xhared");
+  CHECK(ReadHost(folder / "alias.txt") == "shared");
+  CHECK_FALSE(std::filesystem::equivalent(folder / "a.txt", folder / "alias.txt"));
+  CHECK(ReadText(*Open("game:\\a.txt").file) == "Xhared");
+  CHECK(ReadText(*Open("game:\\alias.txt").file) == "shared");
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "Truncating a file with another hard link in the write folder gives it its own file",
+                     "[filesystem][write_overlay]") {
+  const auto folder = GetTemp() / "writes";
+  WriteHost(folder / "a.txt", "shared");
+  std::error_code link_error;
+  std::filesystem::create_hard_link(folder / "a.txt", folder / "alias.txt", link_error);
+  REQUIRE_FALSE(link_error);
+  REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
+                                                   .vfs_overlays = {},
+                                                   .vfs_write_overlay = folder,
+                                                   .scratch_root = {},
+                                                   .update_root = {},
+                                                   .game_flags = MountFlags::kNone}));
+  CHECK(std::filesystem::equivalent(folder / "a.txt", folder / "alias.txt"));
+  {
+    auto opened = Open("game:\\a.txt",
+                       {.disposition = Disposition::kOverwrite, .access = Access::kWriteAccess});
+    CHECK(opened.file->GetInfo().size == 0);
+  }
+  CHECK(std::filesystem::file_size(folder / "a.txt") == 0);
+  CHECK_FALSE(std::filesystem::equivalent(folder / "a.txt", folder / "alias.txt"));
+  CHECK(ReadHost(folder / "a.txt").empty());
+  CHECK(ReadHost(folder / "alias.txt") == "shared");
+}
 #endif
 
 REX_TEST_CASE_METHOD(Fixture, "A read handle follows the copy", "[filesystem][write_overlay]") {

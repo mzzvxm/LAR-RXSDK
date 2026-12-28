@@ -32,6 +32,43 @@ bool IsHostName(std::string_view name) {
          std::ranges::none_of(name, [](char c) { return static_cast<u8>(c) < 0x20; });
 }
 
+#if !REX_PLATFORM_WIN32
+Result<void> SeparateLinkedFile(const std::filesystem::path& path) {
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, ec))) {
+    return Ok();
+  }
+  const auto links = std::filesystem::hard_link_count(path, ec);
+  if (ec || links <= 1) {
+    return Ok();
+  }
+  static std::atomic<u64> sequence{0};
+  std::filesystem::path temporary;
+  for (int attempt = 0; attempt < 100; ++attempt) {
+    temporary = path;
+    temporary += std::format(".{}.rexpart", sequence.fetch_add(1));
+    if (std::filesystem::copy_file(path, temporary, std::filesystem::copy_options::none, ec)) {
+      std::filesystem::rename(temporary, path, ec);
+      if (!ec) {
+        return Ok();
+      }
+      break;
+    }
+    if (ec != std::errc::file_exists) {
+      break;
+    }
+  }
+  const std::string reason = ec.message();
+  if (!temporary.empty()) {
+    std::error_code ignored;
+    std::filesystem::remove(temporary, ignored);
+  }
+  return Err(BuildError(FileSystemError::kIO,
+                        std::format("cannot make a private copy of '{}': {}",
+                                    string::PathToUTF8(path), reason)));
+}
+#endif
+
 class HostStream final : public NodeStream {
  public:
   HostStream(Access access, std::unique_ptr<HostFile> file)
@@ -182,7 +219,15 @@ Result<std::vector<LayerEntry>> HostLayer::List(std::string_view path) {
 }
 
 Result<std::unique_ptr<NodeStream>> HostLayer::Open(std::string_view path, Access access) {
-  REX_TRY(std::unique_ptr<HostFile> file, HostFile::OpenExisting(HostPath(path), access));
+  const std::filesystem::path full_path = HostPath(path);
+#if !REX_PLATFORM_WIN32
+  constexpr Access kWriteRights =
+      Access::kWriteAccess | Access::kAllAccess | Access::kWriteData | Access::kAppendData;
+  if (writable_ && (access & kWriteRights) != Access::kNone) {
+    REX_TRY_VOID(SeparateLinkedFile(full_path));
+  }
+#endif
+  REX_TRY(std::unique_ptr<HostFile> file, HostFile::OpenExisting(full_path, access));
   return std::unique_ptr<NodeStream>(std::make_unique<HostStream>(access, std::move(file)));
 }
 
@@ -279,6 +324,9 @@ Result<void> HostLayer::Truncate(std::string_view path) {
     return Layer::Truncate(path);
   }
   const std::filesystem::path full_path = HostPath(path);
+#if !REX_PLATFORM_WIN32
+  REX_TRY_VOID(SeparateLinkedFile(full_path));
+#endif
   if (auto file = HostFile::OpenExisting(full_path, Access::kWriteAccess)) {
     return (*file)->SetLength(0);
   }

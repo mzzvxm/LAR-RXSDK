@@ -31,9 +31,11 @@ inline bool NoHardLink(int error) {
 //
 // A move that must keep the destination uses the platform's exclusive rename when it has one. When
 // it does not, a regular file is moved with a hard link and then the old name is removed. No
-// rollback deletes the new name: if removing the old name fails, both names stay and name the same
-// file, which is harmless and the next start may remove one if both are still the same file. A
-// folder has no link step and goes straight to the check and rename below.
+// rollback deletes the new name: if removing the old name fails, or the process stops between the
+// link and the unlink, both names stay and refer to the same file, so a later write to one is seen
+// under the other. Nothing tidies the pair at the next start; a write or truncate of a file with
+// more than one link in the write folder first gives the path a file of its own. A folder has no
+// link step and goes straight to the check and rename below.
 //
 // If the system has neither an exclusive rename nor hard links, the destination is checked and then
 // renamed. Another writer can create the destination between the check and the rename, and its file
