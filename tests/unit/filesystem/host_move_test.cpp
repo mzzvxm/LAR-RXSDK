@@ -21,6 +21,7 @@
 
 #if !defined(_WIN32)
 #include <fcntl.h>
+#include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -346,6 +347,8 @@ struct RealOps {
     if (!ops.exclusive_available) return ENOSYS;
 #if defined(__linux__)
     return renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE) == 0 ? 0 : errno;
+#elif defined(__APPLE__)
+    return renamex_np(from, to, RENAME_EXCL) == 0 ? 0 : errno;
 #else
     (void)from;
     (void)to;
@@ -504,6 +507,55 @@ REX_TEST_CASE("host move: HostMove reports a missing source as not found", "[fil
   CHECK(rex::filesystem::CodeOf(moved.error()) == rex::filesystem::FileSystemError::kNotFound);
   CHECK(ReadFile(folder / "new.bin") == "existing");
   std::filesystem::remove_all(folder);
+}
+
+REX_TEST_CASE("host move: HostMove moves files and folders, keeps a taken name and replaces when allowed",
+              "[filesystem][host]") {
+  {
+    const auto folder = FreshFolder("hostmove_file");
+    const auto from = folder / "old.bin";
+    const auto to = folder / "new.bin";
+    WriteFile(from, "save");
+    REQUIRE(rex::filesystem::HostMove(from, to, false));
+    CHECK_FALSE(std::filesystem::exists(from));
+    CHECK(ReadFile(to) == "save");
+    std::filesystem::remove_all(folder);
+  }
+  {
+    const auto folder = FreshFolder("hostmove_folder");
+    const auto from = folder / "old";
+    const auto to = folder / "new";
+    std::filesystem::create_directories(from);
+    WriteFile(from / "file.bin", "contents");
+    REQUIRE(rex::filesystem::HostMove(from, to, false));
+    CHECK_FALSE(std::filesystem::exists(from));
+    CHECK(ReadFile(to / "file.bin") == "contents");
+    std::filesystem::remove_all(folder);
+  }
+  {
+    const auto folder = FreshFolder("hostmove_taken");
+    const auto from = folder / "old.bin";
+    const auto to = folder / "new.bin";
+    WriteFile(from, "save");
+    WriteFile(to, "existing");
+    auto moved = rex::filesystem::HostMove(from, to, false);
+    REQUIRE_FALSE(moved);
+    CHECK(rex::filesystem::CodeOf(moved.error()) == rex::filesystem::FileSystemError::kExists);
+    CHECK(ReadFile(from) == "save");
+    CHECK(ReadFile(to) == "existing");
+    std::filesystem::remove_all(folder);
+  }
+  {
+    const auto folder = FreshFolder("hostmove_replace");
+    const auto from = folder / "old.bin";
+    const auto to = folder / "new.bin";
+    WriteFile(from, "save");
+    WriteFile(to, "existing");
+    REQUIRE(rex::filesystem::HostMove(from, to, true));
+    CHECK_FALSE(std::filesystem::exists(from));
+    CHECK(ReadFile(to) == "save");
+    std::filesystem::remove_all(folder);
+  }
 }
 
 REX_TEST_CASE("host move: on POSIX a replacement replaces a target that appeared",
