@@ -21,6 +21,8 @@
 #include <rex/filesystem/file_open.h>
 #include <rex/string/text.h>
 
+#include "filesystem/host_move_no_replace.h"
+
 namespace rex::filesystem {
 
 namespace {
@@ -49,62 +51,53 @@ rex::Error HostError(std::string_view what, const std::filesystem::path& path) {
       std::format("{} '{}' failed, {}", what, string::PathToUTF8(path), std::strerror(errno)));
 }
 
-bool NoNativeExclusiveMove(int error) {
-  return error == EINVAL || error == ENOSYS || error == ENOTSUP;
-}
-
 int MoveReplace(const std::filesystem::path& from, const std::filesystem::path& to) {
   return rename(from.c_str(), to.c_str()) == 0 ? 0 : errno;
 }
 
-int MoveNoReplace(const std::filesystem::path& from, const std::filesystem::path& to) {
+int NativeExclusiveMove(void* /*context*/, const char* from, const char* to) {
 #if defined(__ANDROID__)
   // Bionic declares renameat2 only from API 30; the syscall itself is in the kernels Android
-  // devices have, and the fallback below handles a kernel that does not.
+  // devices have, and the fallback handles a kernel that does not support it.
   constexpr unsigned kRenameNoReplace = 1;
-  if (syscall(__NR_renameat2, AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(),
-              kRenameNoReplace) == 0) {
-    return 0;
-  }
-  if (!NoNativeExclusiveMove(errno)) {
-    return errno;
-  }
+  return syscall(__NR_renameat2, AT_FDCWD, from, AT_FDCWD, to, kRenameNoReplace) == 0 ? 0 : errno;
 #elif defined(__linux__)
-  if (renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) {
-    return 0;
-  }
-  if (!NoNativeExclusiveMove(errno)) {
-    return errno;
-  }
+  return renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE) == 0 ? 0 : errno;
 #elif defined(__APPLE__)
-  if (renamex_np(from.c_str(), to.c_str(), RENAME_EXCL) == 0) {
-    return 0;
-  }
-  if (!NoNativeExclusiveMove(errno)) {
-    return errno;
-  }
+  return renamex_np(from, to, RENAME_EXCL) == 0 ? 0 : errno;
+#else
+  (void)from;
+  (void)to;
+  return ENOSYS;
 #endif
+}
+
+int IsDirectory(void* /*context*/, const char* path, bool* is_directory) {
   struct stat st{};
-  if (lstat(from.c_str(), &st) != 0) {
+  if (lstat(path, &st) != 0) {
     return errno;
   }
-  if (!S_ISDIR(st.st_mode)) {
-    if (link(from.c_str(), to.c_str()) == 0) {
-      if (unlink(from.c_str()) == 0) {
-        return 0;
-      }
-      const int error = errno;
-      unlink(to.c_str());
-      return error;
-    }
-    if (errno == EEXIST || !(errno == EPERM || errno == EMLINK || NoNativeExclusiveMove(errno))) {
-      return errno;
-    }
-  }
-  if (lstat(to.c_str(), &st) == 0) {
-    return EEXIST;
-  }
-  return MoveReplace(from, to);
+  *is_directory = S_ISDIR(st.st_mode);
+  return 0;
+}
+
+int LinkNoReplace(void* /*context*/, const char* from, const char* to) {
+  return link(from, to) == 0 ? 0 : errno;
+}
+
+int UnlinkName(void* /*context*/, const char* path) {
+  return unlink(path) == 0 ? 0 : errno;
+}
+
+int MoveNoReplacePath(const std::filesystem::path& from, const std::filesystem::path& to) {
+  constexpr NoReplaceMoveOps kOps{
+      .native_move = &NativeExclusiveMove,
+      .is_directory = &IsDirectory,
+      .link = &LinkNoReplace,
+      .unlink = &UnlinkName,
+      .context = nullptr,
+  };
+  return MoveNoReplace(from.c_str(), to.c_str(), kOps);
 }
 
 }  // namespace
@@ -196,7 +189,7 @@ Result<void> HostFile::Flush() const {
 
 [[nodiscard]] Result<void> HostMove(const std::filesystem::path& from,
                                     const std::filesystem::path& to, bool replace_existing) {
-  const int error = replace_existing ? MoveReplace(from, to) : MoveNoReplace(from, to);
+  const int error = replace_existing ? MoveReplace(from, to) : MoveNoReplacePath(from, to);
   if (error == 0) {
     return Ok();
   }
@@ -207,6 +200,8 @@ Result<void> HostFile::Flush() const {
     code = FileSystemError::kAccessDenied;
   } else if (error == EXDEV) {
     code = FileSystemError::kNotSameDevice;
+  } else if (error == ENOTSUP || error == EOPNOTSUPP || error == ENOSYS) {
+    code = FileSystemError::kUnsupported;
   }
   return Err(BuildError(code, std::format("cannot move '{}' to '{}', {}", string::PathToUTF8(from),
                                           string::PathToUTF8(to), std::strerror(error))));
