@@ -465,15 +465,10 @@ REX_TEST_CASE("host move: on POSIX files and folders move under every policy and
         RealOps ops;
         ops.exclusive_available = exclusive_available;
         if (replace_existing) {
-#if defined(__linux__)
+          // POSIX rename replaces an empty folder, on macOS as well as on Linux.
           CHECK(ops.Run(from, to, true) == 0);
           CHECK_FALSE(std::filesystem::exists(from));
           CHECK(ReadFile(to / "file.bin") == "contents");
-#else
-          const int error = ops.Run(from, to, true);
-          CHECK(error != 0);
-          CHECK(ReadFile(from / "file.bin") == "contents");
-#endif
         } else {
           CHECK(ops.Run(from, to, false) == EEXIST);
           CHECK(ReadFile(from / "file.bin") == "contents");
