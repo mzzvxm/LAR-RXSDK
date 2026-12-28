@@ -20,7 +20,11 @@
 #include <cstring>
 #include <format>
 
+#if REX_PLATFORM_ANDROID
+#include <dlfcn.h>
+#else
 #include <execinfo.h>
+#endif
 #include <pthread.h>
 #include <signal.h>
 #include <sys/mman.h>
@@ -43,9 +47,7 @@ namespace rex::platform {
 namespace {
 
 constexpr size_t kAltStackSize = size_t{128} * 1024;
-#if !REX_PLATFORM_ANDROID
 constexpr int kBacktraceFrames = 32;
-#endif
 constexpr u32 kMaxRepeatedFaults = 64;
 constexpr u32 kReportWatchdogSeconds = 10;
 constexpr std::array kReporterSignals = {SIGSEGV, SIGILL, SIGBUS, SIGFPE, SIGABRT};
@@ -378,23 +380,37 @@ std::string_view DescribeCode(u64 address, std::span<char> out) {
   return {out.data(), std::min(static_cast<size_t>(result.size), out.size())};
 }
 
-void LogBacktrace() {
+using BacktraceFn = int (*)(void**, int);
+
 #if REX_PLATFORM_ANDROID
-  // bionic declares backtrace() only from API 33; the report still carries the faulting PC and
-  // registers.
+// Bionic exports backtrace() only from API 33. Look it up when the reporter is installed so older
+// releases skip the backtrace and keep the faulting PC and registers from the signal.
+BacktraceFn g_backtrace = nullptr;
 #else
+BacktraceFn g_backtrace = &backtrace;
+#endif
+
+void LogBacktrace() {
+  if (!g_backtrace) {
+    return;
+  }
   void* frames[kBacktraceFrames] = {};
-  const int count = backtrace(frames, kBacktraceFrames);
+  const int count = g_backtrace(frames, kBacktraceFrames);
   for (int i = 0; i < count; ++i) {
     WriteBacktraceFrame(static_cast<u32>(i), reinterpret_cast<u64>(frames[i]));
   }
-#endif
 }
 
 [[nodiscard]] Result<void> InstallPlatform() {
-#if !REX_PLATFORM_ANDROID
+#if REX_PLATFORM_ANDROID
+  g_backtrace = reinterpret_cast<BacktraceFn>(dlsym(RTLD_DEFAULT, "backtrace"));
+  if (g_backtrace) {
+    void* primed = nullptr;
+    g_backtrace(&primed, 1);
+  }
+#else
   void* primed = nullptr;
-  backtrace(&primed, 1);
+  g_backtrace(&primed, 1);
 #endif
   for (size_t i = 0; i < kReporterSignals.size(); ++i) {
     struct sigaction current{};
