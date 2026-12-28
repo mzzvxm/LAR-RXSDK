@@ -20,11 +20,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <memory>
 #include <thread>
+#include <vector>
 
 #include "kernel/xma/context.h"
 #include "kernel/xma/decoder.h"
@@ -332,12 +334,24 @@ REX_TEST_CASE("An XMA context disabled while a kick waits for its lock does not 
   XMAContext::SetWorkPreLockHookForTesting(WaitAtWorkPreLockHook);
 
   std::atomic<bool> kick_ok{false};
+  std::atomic<bool> kick_done{false};
   std::thread kicker([&] {
     kick_ok.store(decoder->SignalContext(rex::kernel::XMARegister::Context0Kick * 4, ctx_phys),
                   std::memory_order_release);
+    kick_done.store(true, std::memory_order_release);
   });
-  while (!g_work_hook_entered.load(std::memory_order_acquire)) {
+  bool reached_hook = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!(reached_hook = g_work_hook_entered.load(std::memory_order_acquire)) &&
+         !kick_done.load(std::memory_order_acquire) &&
+         std::chrono::steady_clock::now() < deadline) {
     std::this_thread::yield();
+  }
+  if (!reached_hook) {
+    g_work_hook_release.store(true, std::memory_order_release);
+    kicker.join();
+    XMAContext::SetWorkPreLockHookForTesting(nullptr);
+    FAIL("step 'kick enters Work pre-lock hook': Kick returned without reaching the hook");
   }
   const bool lock_ok = decoder->SignalContext(rex::kernel::XMARegister::Context0Lock * 4, ctx_phys);
   g_work_hook_release.store(true, std::memory_order_release);
@@ -354,4 +368,235 @@ REX_TEST_CASE("An XMA context disabled while a kick waits for its lock does not 
     if (out[i] != 0) sound = true;
   }
   CHECK_FALSE(sound);
+}
+
+namespace {
+
+constexpr rex::u32 kPairChunkPackets = 2;
+constexpr rex::u32 kPairChunkBytes = kPairChunkPackets * XMAContext::kBytesPerPacket;
+constexpr rex::u32 kPairOutBlocks = 16;
+constexpr rex::u32 kPairOutBytes = kPairOutBlocks * XMAContext::kOutputBytesPerBlock;
+constexpr size_t kPairChunkCount = 4;
+
+struct PairSide {
+  std::unique_ptr<XMAContext> ctx;
+  rex::u32 ctx_addr = 0, out_addr = 0, out_phys = 0;
+  std::array<rex::u32, 2> in_addr{}, in_phys{};
+  int next_chunk = 0;
+  std::vector<rex::u8> history;
+};
+
+struct PairPolicy {
+  bool mix = true, refill = true, kick = true, attach_only_when_empty = false;
+  int max_attach = 2;
+};
+
+PairSide MakePairSide(rex::kernel::GuestAddressSpace* memory, rex::u32 id) {
+  PairSide side;
+  side.ctx_addr = AllocContextMemory(memory, sizeof(rex::kernel::XMA_CONTEXT_DATA));
+  side.ctx = std::make_unique<XMAContext>();
+  REQUIRE(side.ctx->Setup(id, memory, side.ctx_addr) == 0);
+  side.ctx->SetAllocated(true);
+  for (size_t slot = 0; slot < 2; ++slot) {
+    side.in_addr[slot] = AllocContextMemory(memory, kPairChunkBytes);
+    side.in_phys[slot] = memory->GetPhysicalAddress(side.in_addr[slot]);
+    REQUIRE(side.in_phys[slot] != UINT32_MAX);
+  }
+  side.out_addr = AllocContextMemory(memory, kPairOutBytes);
+  side.out_phys = memory->GetPhysicalAddress(side.out_addr);
+  REQUIRE(side.out_phys != UINT32_MAX);
+  rex::kernel::XMA_CONTEXT_DATA init(memory->TranslateVirtual(side.ctx_addr));
+  init.output_buffer_ptr = side.out_phys;
+  init.output_buffer_block_count = kPairOutBlocks;
+  init.output_buffer_valid = 1;
+  init.subframe_decode_count = 1;
+  init.sample_rate = 2;
+  init.Store(memory->TranslateVirtual(side.ctx_addr));
+  return side;
+}
+
+std::vector<std::vector<rex::u8>> MakeMp3Chunks() {
+  std::vector<rex::u8> stream;
+  for (int i = 0; i < 10; ++i) stream.insert(stream.end(), std::begin(kTone), std::end(kTone));
+  constexpr size_t kPayload = XMAContext::kBytesPerPacket - XMAContext::kMp3PacketHeaderBytes;
+  std::vector<std::vector<rex::u8>> chunks(kPairChunkCount, std::vector<rex::u8>(kPairChunkBytes));
+  size_t at = 0;
+  for (auto& chunk : chunks) {
+    for (rex::u32 i = 0; i < kPairChunkPackets; ++i) {
+      rex::u8* p = chunk.data() + size_t{i} * XMAContext::kBytesPerPacket;
+      const size_t n = std::min(kPayload, stream.size() - at);
+      std::memcpy(p, "LPCM", 4);
+      p[4] = static_cast<rex::u8>(XMAContext::kMp3SamplesPerFrame >> 8);
+      p[5] = static_cast<rex::u8>(XMAContext::kMp3SamplesPerFrame);
+      p[6] = XMAContext::kPcmCodecMp3;
+      p[8] = static_cast<rex::u8>(n >> 8);
+      p[9] = static_cast<rex::u8>(n);
+      std::memcpy(p + XMAContext::kMp3PacketHeaderBytes, stream.data() + at, n);
+      at += n;
+    }
+  }
+  return chunks;
+}
+
+size_t PairTick(PairSide& side, rex::kernel::GuestAddressSpace* memory,
+                const std::vector<std::vector<rex::u8>>& chunks, const PairPolicy& policy) {
+  auto* ctx_data = memory->TranslateVirtual(side.ctx_addr);
+  rex::kernel::XMA_CONTEXT_DATA data(ctx_data);
+  size_t drained = 0;
+  const rex::u32 capacity = data.output_buffer_block_count;
+  if (policy.mix && capacity) {
+    const rex::u32 read = data.output_buffer_read_offset;
+    const rex::u32 write = data.output_buffer_write_offset;
+    const bool full = data.output_buffer_valid == 0;
+    const rex::u32 blocks =
+        full ? capacity : (write >= read ? write - read : capacity - read + write);
+    const rex::u8* out = memory->TranslateVirtual<rex::u8*>(side.out_addr);
+    for (rex::u32 b = 0; b < blocks; ++b) {
+      const rex::u8* block = out + ((read + b) % capacity) * XMAContext::kOutputBytesPerBlock;
+      side.history.insert(side.history.end(), block, block + XMAContext::kOutputBytesPerBlock);
+    }
+    if (blocks) data.output_buffer_read_offset = (read + blocks) % capacity;
+    if (blocks || full) data.output_buffer_valid = 1;
+    drained = blocks;
+  }
+  const bool had_valid = data.input_buffer_0_valid || data.input_buffer_1_valid;
+  if (policy.refill && (!policy.attach_only_when_empty || !had_valid)) {
+    int attached = 0;
+    for (int slot = 0; slot < 2 && attached < policy.max_attach; ++slot) {
+      const bool valid =
+          slot == 0 ? data.input_buffer_0_valid != 0 : data.input_buffer_1_valid != 0;
+      if (valid || side.next_chunk >= static_cast<int>(chunks.size())) continue;
+      std::memcpy(memory->TranslateVirtual<rex::u8*>(side.in_addr[size_t(slot)]),
+                  chunks[size_t(side.next_chunk)].data(), kPairChunkBytes);
+      if (slot == 0) {
+        data.input_buffer_0_ptr = side.in_phys[0];
+        data.input_buffer_0_packet_count = kPairChunkPackets;
+        data.input_buffer_0_valid = 1;
+      } else {
+        data.input_buffer_1_ptr = side.in_phys[1];
+        data.input_buffer_1_packet_count = kPairChunkPackets;
+        data.input_buffer_1_valid = 1;
+      }
+      if (!had_valid && attached == 0) {
+        data.input_buffer_read_offset = XMAContext::kBitsPerPacketHeader;
+      }
+      ++side.next_chunk;
+      ++attached;
+    }
+  }
+  data.Store(ctx_data);
+  if (policy.kick && side.ctx->IsAllocated()) {
+    side.ctx->Enable();
+    (void)side.ctx->Work();
+  }
+  return drained;
+}
+
+void RunPair(PairSide& a, PairSide& b, rex::kernel::GuestAddressSpace* memory,
+             const std::vector<std::vector<rex::u8>>& chunks, int ticks,
+             const PairPolicy& pa = {}, const PairPolicy& pb = {}) {
+  for (int i = 0; i < ticks; ++i) {
+    PairTick(a, memory, chunks, pa);
+    PairTick(b, memory, chunks, pb);
+  }
+}
+
+}  // namespace
+
+REX_TEST_CASE("Two XMA passthrough sides stay in step through interruptions",
+              "[kernel][xma]") {
+  rex::test::KernelFixture fixture;
+  auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
+  const auto chunks = MakeMp3Chunks();
+  const auto blocks = [](const PairSide& side) {
+    return side.history.size() / XMAContext::kOutputBytesPerBlock;
+  };
+  const auto sound = [](const PairSide& side) {
+    return std::any_of(side.history.begin(), side.history.end(), [](rex::u8 b) { return b != 0; });
+  };
+  auto check_pair = [&](const char* name, PairSide& left, PairSide& right, bool same = true) {
+    INFO(name);
+    CHECK(blocks(left) > 0);
+    CHECK(blocks(right) > 0);
+    CHECK(sound(left));
+    CHECK(sound(right));
+    CHECK(left.next_chunk == static_cast<int>(chunks.size()));
+    CHECK(right.next_chunk == static_cast<int>(chunks.size()));
+    CHECK(std::abs(int(blocks(left)) - int(blocks(right))) <= (same ? 0 : 18));
+    if (same) {
+      const size_t n = std::min(left.history.size(), right.history.size());
+      size_t at = 0;
+      while (at < n && left.history[at] == right.history[at]) ++at;
+      CHECK(at == n);
+    }
+  };
+  struct Pair {
+    PairSide left, right;
+  };
+  auto fresh = [&] { return Pair{MakePairSide(memory, 0), MakePairSide(memory, 1)}; };
+
+  {
+    auto [left, right] = fresh();
+    RunPair(left, right, memory, chunks, 200);
+    check_pair("baseline", left, right);
+    CHECK(blocks(left) >= 300);
+  }
+  {
+    auto [left, right] = fresh();
+    RunPair(left, right, memory, chunks, 10);
+    PairPolicy paused;
+    paused.mix = paused.refill = paused.kick = false;
+    RunPair(left, right, memory, chunks, 20, paused, paused);
+    RunPair(left, right, memory, chunks, 200);
+    check_pair("pause", left, right);
+  }
+  {
+    auto [left, right] = fresh();
+    RunPair(left, right, memory, chunks, 10);
+    for (int i = 0; i < 20; ++i) {
+      std::thread kicker([&] {
+        left.ctx->Enable();
+        left.ctx->Work();
+      });
+      left.ctx->Disable();
+      left.ctx->WaitIdle(false);
+      kicker.join();
+      PairTick(right, memory, chunks, {});
+    }
+    RunPair(left, right, memory, chunks, 200);
+    check_pair("disable during a decode", left, right);
+  }
+  {
+    auto [left, right] = fresh();
+    RunPair(left, right, memory, chunks, 10);
+    PairPolicy late;
+    late.refill = false;
+    RunPair(left, right, memory, chunks, 20, late, {});
+    RunPair(left, right, memory, chunks, 200);
+    check_pair("late refill one side", left, right);
+  }
+  {
+    auto [left, right] = fresh();
+    RunPair(left, right, memory, chunks, 10);
+    PairPolicy full;
+    full.mix = false;
+    RunPair(left, right, memory, chunks, 20, full, {});
+    RunPair(left, right, memory, chunks, 200);
+    check_pair("output buffer full one side", left, right);
+  }
+  {
+    auto [left, right] = fresh();
+    std::vector<std::vector<rex::u8>> first(chunks.begin(), chunks.begin() + 2);
+    RunPair(left, right, memory, first, 120);
+    REQUIRE(left.next_chunk == 2);
+    REQUIRE(right.next_chunk == 2);
+    left.ctx->Clear();
+    rex::kernel::XMA_CONTEXT_DATA out(memory->TranslateVirtual(left.ctx_addr));
+    out.output_buffer_valid = 1;
+    out.output_buffer_read_offset = 0;
+    out.output_buffer_write_offset = 0;
+    out.Store(memory->TranslateVirtual(left.ctx_addr));
+    RunPair(left, right, memory, chunks, 200);
+    check_pair("reset one side", left, right, false);
+  }
 }
