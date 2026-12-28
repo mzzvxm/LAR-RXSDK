@@ -28,6 +28,10 @@
 #include <fstream>
 #include <iterator>
 #include <string_view>
+
+#include <rex/filesystem/file_system_error.h>
+
+#include "filesystem/host_file.h"
 #endif
 
 namespace {
@@ -37,7 +41,7 @@ using rex::filesystem::MoveHostPath;
 
 struct FakeOps {
   int exclusive_error = 0;
-  bool folder = false;
+  int source_kind = 0;
   int link_error = 0;
   int unlink_error = 0;
   int destination_error = 0;
@@ -62,8 +66,8 @@ struct FakeOps {
     return ops.exclusive_error;
   }
 
-  static bool IsDirectory(void* context, const char*) {
-    return Self(context)->folder;
+  static int SourceKind(void* context, const char*) {
+    return Self(context)->source_kind;
   }
 
   static int Link(void* context, const char* from, const char* to) {
@@ -97,7 +101,7 @@ struct FakeOps {
   }
 
   HostMoveOps Ops() {
-    return {&Exclusive, &IsDirectory, &Link, &Unlink, &Destination, &Rename, this};
+    return {&Exclusive, &SourceKind, &Link, &Unlink, &Destination, &Rename, this};
   }
 
   int Run(bool replace_existing, const char* from = "old-file", const char* to = "new-file") {
@@ -162,7 +166,7 @@ REX_TEST_CASE("host move: without an exclusive move a folder is checked and rena
   for (const bool taken : {false, true}) {
     FakeOps ops;
     ops.exclusive_error = ENOSYS;
-    ops.folder = true;
+    ops.source_kind = 1;
     ops.destination_error = taken ? EEXIST : 0;
     CHECK(ops.Run(false, "old-folder", "new-folder") == (taken ? EEXIST : 0));
     CHECK(ops.exclusive_calls == 1);
@@ -237,7 +241,7 @@ REX_TEST_CASE("host move: a replacement is a plain rename for a free or taken de
     for (const bool taken : {false, true}) {
       for (const bool folder : {false, true}) {
         FakeOps ops;
-        ops.folder = folder;
+        ops.source_kind = folder ? 1 : 0;
         ops.exclusive_error = exclusive_available ? (taken ? EEXIST : 0) : ENOSYS;
         ops.link_error = taken ? EEXIST : 0;
         ops.destination_error = taken ? EEXIST : 0;
@@ -258,7 +262,7 @@ REX_TEST_CASE("host move: a replacement is a plain rename for a free or taken de
 REX_TEST_CASE("host move: a destination check failure stops before renaming", "[filesystem][host]") {
   FakeOps ops;
   ops.exclusive_error = ENOSYS;
-  ops.folder = true;
+  ops.source_kind = 1;
   ops.destination_error = EACCES;
   CHECK(ops.Run(false) == EACCES);
   CHECK(ops.destination_calls == 1);
@@ -270,11 +274,27 @@ REX_TEST_CASE("host move: rename errors are reported for both policies", "[files
     for (const bool replace_existing : {false, true}) {
       FakeOps ops;
       ops.exclusive_error = ENOSYS;
-      ops.folder = !replace_existing;
+      ops.source_kind = replace_existing ? 0 : 1;
       ops.rename_error = error;
       CHECK(ops.Run(replace_existing) == error);
       CHECK(ops.rename_calls == 1);
     }
+  }
+}
+
+REX_TEST_CASE("host move: a missing source is reported before links or the destination check",
+              "[filesystem][host]") {
+  for (const int error : {ENOENT, EACCES}) {
+    FakeOps ops;
+    ops.exclusive_error = ENOSYS;
+    ops.source_kind = -error;
+    ops.link_error = EPERM;
+    ops.destination_error = EEXIST;
+    CHECK(ops.Run(false) == error);
+    CHECK(ops.exclusive_calls == 1);
+    CHECK(ops.link_calls == 0);
+    CHECK(ops.destination_calls == 0);
+    CHECK(ops.rename_calls == 0);
   }
 }
 
@@ -333,12 +353,13 @@ struct RealOps {
 #endif
   }
 
-  static bool IsDirectory(void* context, const char* path) {
+  static int SourceKind(void* context, const char* path) {
     RealOps& ops = *Self(context);
     struct stat st {};
-    const bool folder = lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
+    if (lstat(path, &st) != 0) return -errno;
+    const int kind = S_ISDIR(st.st_mode) ? 1 : 0;
     if (ops.publish_in_source_check) ops.Publish();
-    return folder;
+    return kind;
   }
 
   static int Link(void* context, const char* from, const char* to) {
@@ -371,7 +392,7 @@ struct RealOps {
 
   int Run(const std::filesystem::path& from, const std::filesystem::path& to,
           bool replace_existing) {
-    const HostMoveOps kOps{&Exclusive, &IsDirectory, &Link, &Unlink, &Destination, &Rename, this};
+    const HostMoveOps kOps{&Exclusive, &SourceKind, &Link, &Unlink, &Destination, &Rename, this};
     return MoveHostPath(from.c_str(), to.c_str(), replace_existing, kOps);
   }
 };
@@ -460,14 +481,28 @@ REX_TEST_CASE("host move: on POSIX files and folders move under every policy and
   }
 }
 
-REX_TEST_CASE("host move: on POSIX a missing source is reported before a rename",
+REX_TEST_CASE("host move: on POSIX a missing source is reported before links or a rename",
               "[filesystem][host]") {
   const auto folder = FreshFolder("missing");
+  WriteFile(folder / "new.bin", "existing");
   RealOps ops;
   ops.exclusive_available = false;
+  ops.link_error = EPERM;
   CHECK(ops.Run(folder / "absent.bin", folder / "new.bin", false) == ENOENT);
-  CHECK_FALSE(std::filesystem::exists(folder / "new.bin"));
+  CHECK(ReadFile(folder / "new.bin") == "existing");
+  CHECK(ops.link_calls == 0);
+  CHECK(ops.destination_calls == 0);
   CHECK(ops.rename_calls == 0);
+  std::filesystem::remove_all(folder);
+}
+
+REX_TEST_CASE("host move: HostMove reports a missing source as not found", "[filesystem][host]") {
+  const auto folder = FreshFolder("host_missing");
+  WriteFile(folder / "new.bin", "existing");
+  auto moved = rex::filesystem::HostMove(folder / "absent.bin", folder / "new.bin", false);
+  REQUIRE_FALSE(moved);
+  CHECK(rex::filesystem::CodeOf(moved.error()) == rex::filesystem::FileSystemError::kNotFound);
+  CHECK(ReadFile(folder / "new.bin") == "existing");
   std::filesystem::remove_all(folder);
 }
 

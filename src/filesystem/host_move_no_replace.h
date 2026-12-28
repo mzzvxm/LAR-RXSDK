@@ -4,10 +4,12 @@
 
 namespace rex::filesystem {
 
-// Host file system operations used by a move. Each callback returns 0 on success or an errno value.
+// Host file system operations used by a move. Each callback returns 0 on success or an errno value,
+// except source_kind which returns 0 for a file, 1 for a folder, or -errno when the source is
+// unreadable.
 struct HostMoveOps {
   int (*exclusive_move)(void* context, const char* from, const char* to) = nullptr;
-  bool (*is_directory)(void* context, const char* path) = nullptr;
+  int (*source_kind)(void* context, const char* path) = nullptr;
   int (*link)(void* context, const char* from, const char* to) = nullptr;
   int (*unlink)(void* context, const char* from) = nullptr;
   int (*destination_exists)(void* context, const char* path) = nullptr;
@@ -37,6 +39,9 @@ inline bool NoHardLink(int error) {
 // more than one link in the write folder first gives the path a file of its own. A folder has no
 // link step and goes straight to the check and rename below.
 //
+// When the platform has no exclusive rename, the source is checked before any link or destination
+// check, so a missing source reports ENOENT.
+//
 // If the system has neither an exclusive rename nor hard links, the destination is checked and then
 // renamed. Another writer can create the destination between the check and the rename, and its file
 // is then replaced.
@@ -52,7 +57,14 @@ inline int MoveHostPath(const char* from, const char* to, bool replace_existing,
   if (!NoNativeExclusiveMove(exclusive)) {
     return exclusive;
   }
-  const bool folder = ops.is_directory && ops.is_directory(ops.context, from);
+  int kind = 0;
+  if (ops.source_kind) {
+    kind = ops.source_kind(ops.context, from);
+    if (kind < 0) {
+      return -kind;
+    }
+  }
+  const bool folder = kind == 1;
   if (!folder && ops.link && ops.unlink) {
     const int linked = ops.link(ops.context, from, to);
     if (linked == 0) {

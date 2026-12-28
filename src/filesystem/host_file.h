@@ -120,7 +120,8 @@ class HostFile : public NonCopyable {
  * @param from The host path to move.
  * @param to The new host path.
  * @param replace_existing True to replace a file at the new path.
- * @return kExists when the new path exists and replace_existing is false, kAccessDenied, or kIO.
+ * @return kNotFound when the source is missing, kExists when the new path exists and
+ *         replace_existing is false, kAccessDenied, kNotSameDevice, kUnsupported, or kIO.
  */
 [[nodiscard]] Result<void> HostMove(const std::filesystem::path& from,
                                     const std::filesystem::path& to, bool replace_existing);

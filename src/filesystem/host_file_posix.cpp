@@ -55,9 +55,12 @@ int PlainRename(void* /*context*/, const char* from, const char* to) {
   return rename(from, to) == 0 ? 0 : errno;
 }
 
-bool SourceIsDirectory(void* /*context*/, const char* path) {
+int SourceKind(void* /*context*/, const char* path) {
   struct stat st{};
-  return lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
+  if (lstat(path, &st) != 0) {
+    return -errno;
+  }
+  return S_ISDIR(st.st_mode) ? 1 : 0;
 }
 
 int HardLink(void* /*context*/, const char* from, const char* to) {
@@ -97,7 +100,7 @@ int MovePath(const std::filesystem::path& from, const std::filesystem::path& to,
              bool replace_existing) {
   constexpr HostMoveOps kOps{
       .exclusive_move = &NativeExclusiveMove,
-      .is_directory = &SourceIsDirectory,
+      .source_kind = &SourceKind,
       .link = &HardLink,
       .unlink = &RemoveLink,
       .destination_exists = &DestinationExists,
@@ -201,7 +204,9 @@ Result<void> HostFile::Flush() const {
     return Ok();
   }
   FileSystemError code = FileSystemError::kIO;
-  if (error == EEXIST || error == ENOTEMPTY) {
+  if (error == ENOENT || error == ENOTDIR) {
+    code = FileSystemError::kNotFound;
+  } else if (error == EEXIST || error == ENOTEMPTY) {
     code = FileSystemError::kExists;
   } else if (error == EACCES || error == EPERM || error == EROFS) {
     code = FileSystemError::kAccessDenied;
