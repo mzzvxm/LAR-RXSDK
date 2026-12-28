@@ -113,6 +113,20 @@ REX_TEST_CASE_METHOD(Fixture, "Rename with replace overwrites a closed file",
   CHECK(Names(*this, kRoot) == std::vector<std::string>{"b.txt"});
 }
 
+REX_TEST_CASE_METHOD(Fixture,
+                     "Rename with replace replaces a host target that appeared after the mount",
+                     "[filesystem][rename]") {
+  WriteHost(GetTemp() / "a.txt", "alpha");
+  MountTemp(kRoot);
+  WriteHost(GetTemp() / "b.txt", "bravo");
+  CHECK_FALSE(GetFileSystem().Stat("\\Device\\Test\\b.txt"));
+
+  REQUIRE(GetFileSystem().Rename("\\Device\\Test\\a.txt", "\\Device\\Test\\b.txt", true));
+  CHECK_FALSE(std::filesystem::exists(GetTemp() / "a.txt"));
+  CHECK(HostText(GetTemp() / "b.txt") == "alpha");
+  CHECK(Names(*this, kRoot) == std::vector<std::string>{"b.txt"});
+}
+
 REX_TEST_CASE_METHOD(Fixture, "Rename refuses to replace an open file or a folder",
                      "[filesystem][rename]") {
   WriteHost(GetTemp() / "a.txt", "alpha");

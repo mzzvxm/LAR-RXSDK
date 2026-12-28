@@ -375,7 +375,7 @@ Result<void> Node::MoveTo(Node& new_parent, std::string_view name, bool replace_
   REX_TRY(Backing from, EnsureWriteBacking());
   REX_TRY(Backing target_parent, new_parent.EnsureWriteBacking());
   REX_TRY_VOID(provider_->GetLayer(write).Move(
-      from.path, string::utf8_join_guest_paths(target_parent.path, name), existing != nullptr));
+      from.path, string::utf8_join_guest_paths(target_parent.path, name), replace_existing));
   if (held_outside) {
     provider_->AddWhiteout(old_path);
   }

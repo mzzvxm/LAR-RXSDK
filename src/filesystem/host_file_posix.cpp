@@ -51,8 +51,8 @@ rex::Error HostError(std::string_view what, const std::filesystem::path& path) {
       std::format("{} '{}' failed, {}", what, string::PathToUTF8(path), std::strerror(errno)));
 }
 
-int MoveReplace(const std::filesystem::path& from, const std::filesystem::path& to) {
-  return rename(from.c_str(), to.c_str()) == 0 ? 0 : errno;
+int PlainRename(void* /*context*/, const char* from, const char* to) {
+  return rename(from, to) == 0 ? 0 : errno;
 }
 
 int NativeExclusiveMove(void* /*context*/, const char* from, const char* to) {
@@ -72,32 +72,23 @@ int NativeExclusiveMove(void* /*context*/, const char* from, const char* to) {
 #endif
 }
 
-int IsDirectory(void* /*context*/, const char* path, bool* is_directory) {
+int DestinationExists(void* /*context*/, const char* path) {
   struct stat st{};
-  if (lstat(path, &st) != 0) {
-    return errno;
+  if (lstat(path, &st) == 0) {
+    return EEXIST;
   }
-  *is_directory = S_ISDIR(st.st_mode);
-  return 0;
+  return errno == ENOENT ? 0 : errno;
 }
 
-int LinkNoReplace(void* /*context*/, const char* from, const char* to) {
-  return link(from, to) == 0 ? 0 : errno;
-}
-
-int UnlinkName(void* /*context*/, const char* path) {
-  return unlink(path) == 0 ? 0 : errno;
-}
-
-int MoveNoReplacePath(const std::filesystem::path& from, const std::filesystem::path& to) {
-  constexpr NoReplaceMoveOps kOps{
-      .native_move = &NativeExclusiveMove,
-      .is_directory = &IsDirectory,
-      .link = &LinkNoReplace,
-      .unlink = &UnlinkName,
+int MovePath(const std::filesystem::path& from, const std::filesystem::path& to,
+             bool replace_existing) {
+  constexpr HostMoveOps kOps{
+      .exclusive_move = &NativeExclusiveMove,
+      .destination_exists = &DestinationExists,
+      .rename = &PlainRename,
       .context = nullptr,
   };
-  return MoveNoReplace(from.c_str(), to.c_str(), kOps);
+  return MoveHostPath(from.c_str(), to.c_str(), replace_existing, kOps);
 }
 
 }  // namespace
@@ -189,7 +180,7 @@ Result<void> HostFile::Flush() const {
 
 [[nodiscard]] Result<void> HostMove(const std::filesystem::path& from,
                                     const std::filesystem::path& to, bool replace_existing) {
-  const int error = replace_existing ? MoveReplace(from, to) : MoveNoReplacePath(from, to);
+  const int error = MovePath(from, to, replace_existing);
   if (error == 0) {
     return Ok();
   }
