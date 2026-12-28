@@ -198,7 +198,8 @@ REX_SHIM_FN(ConvertThreadToFiber, u32, MappedVoid lpParameter) {
   }
 
   runtime.GetThreadRegistry().RegisterFiber(
-      buf_addr, GuestFiber{host_fiber, kernel::GetCurrentState().fiber_count++, buf_addr, 0, true});
+      buf_addr, GuestFiber{host_fiber, kernel::GetCurrentState().fiber_count++, buf_addr, 0, true,
+                           rex::platform::GetCallerSystemThreadID()});
 
   REXKRNL_DEBUG("ConvertThreadToFiber: fiber={:#010x} param={:#010x}", buf_addr,
                 lpParameter.GetGuestAddress());
@@ -266,7 +267,7 @@ REX_SHIM_FN(CreateFiber, u32, u32 dwStackSize, u32 lpStartAddress, MappedVoid lp
 
   runtime.GetThreadRegistry().RegisterFiber(
       buf_addr, GuestFiber{host_fiber, kernel::GetCurrentState().fiber_count++, buf_addr,
-                           stack->alloc_base, false});
+                           stack->alloc_base, false, rex::platform::GetCallerSystemThreadID()});
 
   REXKRNL_DEBUG("CreateFiber: fiber={:#010x} start={:#010x} stack={:#x} param={:#010x}", buf_addr,
                 lpStartAddress, guest_stack_size, lpParameter.GetGuestAddress());
@@ -309,6 +310,14 @@ REX_SHIM_FN(SwitchToFiber, void, MappedVoid lpFiber) {
   auto target_info = runtime.GetThreadRegistry().FindFiber(target_addr);
   if (!target_info || !target_info->host_fiber) {
     REXKRNL_WARN("SwitchToFiber: no valid fiber for {:#010x}, skipping", target_addr);
+    return;
+  }
+  const u32 host_thread = rex::platform::GetCallerSystemThreadID();
+  if (target_info->owner_host_thread != host_thread) {
+    REXKRNL_ERROR(
+        "SwitchToFiber: fiber {:#010x} belongs to host thread {}, refusing to switch to it from "
+        "host thread {}",
+        target_addr, target_info->owner_host_thread, host_thread);
     return;
   }
 

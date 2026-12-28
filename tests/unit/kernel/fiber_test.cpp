@@ -98,6 +98,14 @@ void ReturningFiberBody(PPCContext& ctx, u8* base) {
   // Return without switching away: FiberEntryPoint switches back to the main fiber.
 }
 
+std::atomic<bool> g_cross_thread_entry_ran{false};
+std::atomic<bool> g_cross_thread_returned{false};
+std::atomic<bool> g_cross_thread_state_kept{false};
+
+void CrossThreadFiberBody(PPCContext&, u8*) {
+  g_cross_thread_entry_ran = true;
+}
+
 }  // namespace
 
 REX_TEST_CASE("fibers: a switch away and back keeps the nonvolatile state", "[kernel][fibers]") {
@@ -244,6 +252,73 @@ REX_TEST_CASE("fibers: a fiber entry that returns restores the caller's guest st
   });
 }
 
+REX_TEST_CASE("fibers: a fiber cannot be switched to from another host thread",
+              "[kernel][fibers]") {
+  g_cross_thread_entry_ran = false;
+  g_cross_thread_returned = false;
+  g_cross_thread_state_kept = false;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    PPCContext& ctx = c.GetContext();
+    auto* memory = StateOf(c.GetRuntime()).GetAddressSpace();
+    u8* base = memory->GetVirtualMembase();
+    ctx.r3.u64 = 0;
+    rexshim_ConvertThreadToFiber(ctx, base);
+    CHECKED_ELSE(ctx.r3.u32 != 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+
+    const u32 body = StateOf(c.GetRuntime()).GetFunctionDispatcher()->AllocateThunk(
+        &CrossThreadFiberBody, 0);
+    CHECKED_ELSE(body != 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    ctx.r3.u64 = 0;
+    ctx.r4.u64 = body;
+    ctx.r5.u64 = 0;
+    rexshim_CreateFiber(ctx, base);
+    const u32 fiber = ctx.r3.u32;
+    CHECKED_ELSE(fiber != 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+
+    const u32 handle = c.Spawn([fiber](Caller& t) {
+      PPCContext& worker = t.GetContext();
+      auto* worker_memory = StateOf(t.GetRuntime()).GetAddressSpace();
+      u8* worker_base = worker_memory->GetVirtualMembase();
+      worker.r14.u64 = 0x4242;
+      worker.SetCR(0x11223344);
+      worker.lr = 0x8200CAFE;
+      const u32 sp = worker.r1.u32;
+      worker.r3.u64 = fiber;
+      rexshim_SwitchToFiber(worker, worker_base);
+      g_cross_thread_returned = true;
+      auto* pcr =
+          worker_memory->TranslateVirtual<rex::kernel::X_KPCR*>(static_cast<u32>(worker.r13.u64));
+      auto* kthread = worker_memory->TranslateVirtual<rex::kernel::X_KTHREAD*>(
+          static_cast<u32>(pcr->prcb_data.current_thread));
+      g_cross_thread_state_kept = worker.r14.u64 == 0x4242 && worker.GetCR() == 0x11223344 &&
+                                   worker.lr == 0x8200CAFE && worker.r1.u32 == sp &&
+                                   static_cast<u32>(kthread->fiber_ptr) == 0;
+    });
+    CHECK(handle != 0);
+    Join(c, handle);
+
+    // The target never ran and still belongs to this thread, which can delete it.
+    CHECK(c.GetRuntime().GetThreadRegistry().FindFiber(fiber).has_value());
+    ctx.r3.u64 = fiber;
+    rexshim_DeleteFiber(ctx, base);
+    CHECK_FALSE(c.GetRuntime().GetThreadRegistry().FindFiber(fiber).has_value());
+    rexshim_ConvertFiberToThread(ctx, base);
+  });
+  CHECK_FALSE(g_cross_thread_entry_ran.load());
+  CHECK(g_cross_thread_returned.load());
+  CHECK(g_cross_thread_state_kept.load());
+}
+
 REX_TEST_CASE("fibers: ResolveGuestStackSize allows 12 KB fiber stacks", "[kernel][fibers]") {
   CHECK(rex::kernel::ResolveGuestStackSize(0x2000, 0x10000, 12 * 1024) == 0x3000);
   CHECK(rex::kernel::ResolveGuestStackSize(0, 0x10000, 12 * 1024) == 0x10000);
@@ -271,7 +346,8 @@ REX_TEST_CASE("Teardown frees a fiber context in a physical heap without breakin
                               ->SystemHeapAlloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
       REQUIRE(context != 0);
       c.GetRuntime().GetThreadRegistry().RegisterFiber(
-          context, rex::kernel::GuestFiber{nullptr, 0, context, 0, true});
+          context, rex::kernel::GuestFiber{nullptr, 0, context, 0, true,
+                                           rex::platform::GetCallerSystemThreadID()});
     });
     previous = rex::platform::SetLockOrderHandler(&CountViolation);
   }
