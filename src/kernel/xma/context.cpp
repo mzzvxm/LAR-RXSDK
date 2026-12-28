@@ -39,6 +39,10 @@ extern "C" {
 
 namespace rex::kernel {
 
+namespace {
+std::atomic<void (*)()> g_work_pre_lock_hook{nullptr};
+}  // namespace
+
 const u32 XMAContext::kBitsPerPacketHeader;
 const u32 XMAContext::kOutputMaxSizeBytes;
 
@@ -96,12 +100,22 @@ int XMAContext::Setup(u32 id, kernel::GuestAddressSpace* memory, u32 guest_ptr) 
   return 0;
 }
 
+void XMAContext::SetWorkPreLockHookForTesting(void (*hook)()) {
+  g_work_pre_lock_hook.store(hook, std::memory_order_release);
+}
+
 bool XMAContext::Work() {
   if (!IsAllocated() || !IsEnabled()) {
     return false;
   }
+  if (auto hook = g_work_pre_lock_hook.load(std::memory_order_acquire)) {
+    hook();
+  }
 
   std::lock_guard<std::mutex> lock(lock_);
+  if (!IsAllocated() || !IsEnabled()) {
+    return false;
+  }
   SetEnabled(false);
 
   auto context_ptr = GetAddressSpace()->TranslateVirtual(GetGuestPtr());

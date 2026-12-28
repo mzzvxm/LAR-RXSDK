@@ -240,6 +240,8 @@ class XMAContext {
 
   int Setup(u32 id, kernel::GuestAddressSpace* memory, u32 guest_ptr);
   bool Work();
+  /** Installs a callback that runs after Work()'s unlocked check and before it takes the lock. */
+  static void SetWorkPreLockHookForTesting(void (*hook)());
 
   void Enable();
   bool WaitIdle(bool poll);

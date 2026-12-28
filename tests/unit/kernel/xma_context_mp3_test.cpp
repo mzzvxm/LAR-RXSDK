@@ -19,12 +19,19 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <memory>
+#include <thread>
 
 #include "kernel/xma/context.h"
+#include "kernel/xma/decoder.h"
+#include <rex/kernel/heap.h>
+
+#include "../kernel/kernel_fixture.h"
+#include "kernel/title_state.h"
 
 using rex::kernel::XMAContext;
 
@@ -221,4 +228,130 @@ REX_TEST_CASE("XMAContext decodes MP3 passthrough packets to sound", "[kernel][x
   const Decoded right = DecodeTone(1);
   CHECK(right.samples == left.samples);
   CHECK(right.peak < 300);
+}
+
+namespace {
+
+rex::u32 AllocContextMemory(rex::kernel::GuestAddressSpace* memory, rex::u32 size) {
+  auto* heap = memory->LookupHeapByType(true, 4096);
+  REQUIRE(heap != nullptr);
+  rex::u32 address = 0;
+  REQUIRE(heap->Alloc(
+      size, 4096, rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit,
+      rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite, false, &address));
+  std::memset(memory->TranslateVirtual(address), 0, size);
+  return address;
+}
+
+std::array<rex::u8, XMAContext::kBytesPerPacket> Mp3TonePacket() {
+  static_assert(sizeof(kTone) <= XMAContext::kBytesPerPacket - XMAContext::kMp3PacketHeaderBytes);
+  std::array<rex::u8, XMAContext::kBytesPerPacket> packet{};
+  packet[0] = 'L';
+  packet[1] = 'P';
+  packet[2] = 'C';
+  packet[3] = 'M';
+  packet[4] = static_cast<rex::u8>(XMAContext::kMp3SamplesPerFrame >> 8);
+  packet[5] = static_cast<rex::u8>(XMAContext::kMp3SamplesPerFrame);
+  packet[6] = XMAContext::kPcmCodecMp3;
+  packet[7] = 0;
+  packet[8] = static_cast<rex::u8>(sizeof(kTone) >> 8);
+  packet[9] = static_cast<rex::u8>(sizeof(kTone));
+  std::memcpy(packet.data() + XMAContext::kMp3PacketHeaderBytes, kTone, sizeof(kTone));
+  return packet;
+}
+
+std::atomic<bool> g_work_hook_entered{false};
+std::atomic<bool> g_work_hook_release{false};
+
+void WaitAtWorkPreLockHook() {
+  g_work_hook_entered.store(true, std::memory_order_release);
+  while (!g_work_hook_release.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+}
+
+struct WorkHookGuard {
+  ~WorkHookGuard() {
+    g_work_hook_release.store(true, std::memory_order_release);
+    XMAContext::SetWorkPreLockHookForTesting(nullptr);
+  }
+};
+
+}  // namespace
+
+REX_TEST_CASE("An XMA context disabled while a kick waits for its lock does not decode",
+              "[kernel][xma]") {
+  rex::test::KernelFixture fixture;
+  auto decoder = std::make_unique<rex::kernel::XMADecoder>(
+      StateOf(fixture.GetRuntime()).GetFunctionDispatcher());
+  REQUIRE(decoder->Setup() == rex::kernel::X_STATUS_SUCCESS);
+  decoder->Pause();
+  auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
+  const rex::u32 ctx_addr = decoder->AllocateContext();
+  REQUIRE(ctx_addr != 0);
+  const rex::u32 ctx_phys = memory->GetPhysicalAddress(ctx_addr);
+  REQUIRE(ctx_phys != UINT32_MAX);
+  const rex::u32 in_addr = AllocContextMemory(memory, XMAContext::kBytesPerPacket);
+  constexpr rex::u32 kOutBytes = 31 * XMAContext::kOutputBytesPerBlock;
+  const rex::u32 out_addr = AllocContextMemory(memory, kOutBytes);
+  const rex::u32 in_phys = memory->GetPhysicalAddress(in_addr);
+  const rex::u32 out_phys = memory->GetPhysicalAddress(out_addr);
+  REQUIRE(in_phys != UINT32_MAX);
+  REQUIRE(out_phys != UINT32_MAX);
+  const auto packet = Mp3TonePacket();
+  std::memcpy(memory->TranslateVirtual(in_addr), packet.data(), packet.size());
+
+  rex::kernel::XMA_CONTEXT_DATA init(memory->TranslateVirtual(ctx_addr));
+  init.input_buffer_0_ptr = in_phys;
+  init.input_buffer_0_packet_count = 1;
+  init.input_buffer_0_valid = 1;
+  init.input_buffer_read_offset = XMAContext::kBitsPerPacketHeader;
+  init.output_buffer_ptr = out_phys;
+  init.output_buffer_block_count = 31;
+  init.output_buffer_read_offset = 0;
+  init.output_buffer_write_offset = 0;
+  init.output_buffer_valid = 1;
+  init.subframe_decode_count = 1;
+  init.sample_rate = 2;
+  init.is_stereo = 0;
+  init.current_buffer = 0;
+  init.error_status = 0;
+  init.Store(memory->TranslateVirtual(ctx_addr));
+
+  // The clear register resets a filled context before the kick.
+  REQUIRE(decoder->SignalContext(rex::kernel::XMARegister::Context0Clear * 4, ctx_phys));
+  rex::kernel::XMA_CONTEXT_DATA cleared(memory->TranslateVirtual(ctx_addr));
+  CHECK(cleared.input_buffer_0_valid == 0);
+  CHECK(cleared.output_buffer_valid == 0);
+  CHECK(cleared.input_buffer_read_offset == XMAContext::kBitsPerPacketHeader);
+  init.Store(memory->TranslateVirtual(ctx_addr));
+
+  g_work_hook_entered.store(false, std::memory_order_release);
+  g_work_hook_release.store(false, std::memory_order_release);
+  WorkHookGuard reset_hook;
+  XMAContext::SetWorkPreLockHookForTesting(WaitAtWorkPreLockHook);
+
+  std::atomic<bool> kick_ok{false};
+  std::thread kicker([&] {
+    kick_ok.store(decoder->SignalContext(rex::kernel::XMARegister::Context0Kick * 4, ctx_phys),
+                  std::memory_order_release);
+  });
+  while (!g_work_hook_entered.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  const bool lock_ok = decoder->SignalContext(rex::kernel::XMARegister::Context0Lock * 4, ctx_phys);
+  g_work_hook_release.store(true, std::memory_order_release);
+  kicker.join();
+  CHECK(lock_ok);
+  CHECK(kick_ok.load(std::memory_order_acquire));
+  XMAContext::SetWorkPreLockHookForTesting(nullptr);
+
+  const rex::kernel::XMA_CONTEXT_DATA after(memory->TranslateVirtual(ctx_addr));
+  CHECK(after.output_buffer_write_offset == 0);
+  bool sound = false;
+  const rex::u8* out = memory->TranslateVirtual<rex::u8*>(out_addr);
+  for (rex::u32 i = 0; i < kOutBytes; ++i) {
+    if (out[i] != 0) sound = true;
+  }
+  CHECK_FALSE(sound);
 }
