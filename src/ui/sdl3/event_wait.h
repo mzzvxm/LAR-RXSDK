@@ -71,8 +71,9 @@ class EventWake {
  *
  * SDL 3.4.20's Android branch of SDL_WaitEventTimeoutNS pumps events on every turn, and a pump
  * pushes a poll sentinel. Pushing any event signals the Android lifecycle semaphore, which ends
- * Android_PumpEvents at once, so an idle wait spins. This loop polls once and otherwise sleeps
- * on EventWake until an event, a wake-up or the next lifecycle poll.
+ * Android_PumpEvents at once, so an idle wait spins (SDL 3.4.22 no longer wakes for a poll
+ * sentinel). This loop polls once and otherwise sleeps on EventWake until an event, a wake-up or
+ * the next lifecycle poll.
  *
  * @param timeout_ms The longest wait, in milliseconds.
  * @param now Returns the current time.
