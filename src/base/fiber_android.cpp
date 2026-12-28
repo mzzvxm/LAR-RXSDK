@@ -45,8 +45,7 @@ u64 ReadFpcr() {
 }
 
 size_t FiberPageSize() {
-  const long page_size = sysconf(_SC_PAGESIZE);
-  return page_size > 0 ? static_cast<size_t>(page_size) : size_t{4096};
+  return detail::FiberPageSizeFrom(sysconf(_SC_PAGESIZE));
 }
 }  // namespace
 
@@ -67,6 +66,8 @@ Fiber* Fiber::Create(size_t stack_size, void (*entry)(void*), void* arg) {
   if (!layout.valid) {
     return nullptr;
   }
+  // Allocate the owner first so an exception cannot leave the mapping behind.
+  auto f = std::make_unique<Fiber>();
   void* base = mmap(nullptr, layout.mapping_size, PROT_READ | PROT_WRITE,
                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (base == MAP_FAILED) {
@@ -76,8 +77,6 @@ Fiber* Fiber::Create(size_t stack_size, void (*entry)(void*), void* arg) {
     munmap(base, layout.mapping_size);
     return nullptr;
   }
-
-  auto f = std::make_unique<Fiber>();
   f->stack_mapping_ = base;
   f->stack_mapping_size_ = layout.mapping_size;
   // The stack grows down from the high end of the mapping; the low page stays inaccessible.

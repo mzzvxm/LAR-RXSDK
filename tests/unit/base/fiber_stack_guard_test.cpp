@@ -16,6 +16,7 @@
 
 namespace {
 using rex::platform::detail::ComputeFiberStackLayout;
+using rex::platform::detail::FiberPageSizeFrom;
 constexpr size_t kMax = std::numeric_limits<size_t>::max();
 }  // namespace
 
@@ -68,8 +69,12 @@ REX_TEST_CASE("fiber stack layout: the device page size is used and the top stay
   }
 }
 
-REX_TEST_CASE("fiber stack layout: a zero page size or an overflow is refused", "[base][fiber]") {
-  CHECK_FALSE(ComputeFiberStackLayout(256 * 1024, 0).valid);
+REX_TEST_CASE("fiber stack layout: a zero or unknown page size is refused", "[base][fiber]") {
+  CHECK(FiberPageSizeFrom(-1) == 0);
+  CHECK(FiberPageSizeFrom(0) == 0);
+  CHECK(FiberPageSizeFrom(4096) == 4096);
+  CHECK(FiberPageSizeFrom(16384) == 16384);
+  CHECK_FALSE(ComputeFiberStackLayout(256 * 1024, FiberPageSizeFrom(-1)).valid);
   CHECK_FALSE(ComputeFiberStackLayout(kMax, 4096).valid);
   CHECK_FALSE(ComputeFiberStackLayout(kMax - 4096, 4096).valid);
 }

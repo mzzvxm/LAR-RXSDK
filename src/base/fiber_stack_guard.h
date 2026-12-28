@@ -5,6 +5,12 @@
 
 namespace rex::platform::detail {
 
+// Returns the usable page size from a sysconf result, or 0 when the page size is unknown. A guessed
+// page size could place the first frame inside the guard page on a device with larger pages.
+inline size_t FiberPageSizeFrom(long page_size) {
+  return page_size > 0 ? static_cast<size_t>(page_size) : 0;
+}
+
 // Layout of a fiber stack mapping: one inaccessible guard page at the low end, then the usable
 // stack at the high end. The stack grows down from the top, so an overflow reaches the guard page.
 struct FiberStackLayout {

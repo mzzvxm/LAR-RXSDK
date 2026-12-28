@@ -261,9 +261,14 @@ REX_SHIM_FN(CreateFiber, u32, u32 dwStackSize, u32 lpStartAddress, MappedVoid lp
       &runtime,
   });
   auto* host_fiber = rex::platform::Fiber::Create(host_stack, FiberEntryPoint, args_owner.get());
-  if (host_fiber) {
-    std::ignore = args_owner.release();
+  if (!host_fiber) {
+    args_owner.reset();
+    FreeGuestStack(*mem, stack->alloc_base);
+    mem->SystemHeapFree(buf_addr);
+    kthread->last_error = 8;
+    return 0;
   }
+  std::ignore = args_owner.release();
 
   runtime.GetThreadRegistry().RegisterFiber(
       buf_addr, GuestFiber{host_fiber, kernel::GetCurrentState().fiber_count++, buf_addr,
