@@ -444,6 +444,17 @@ Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
       {std::string(kHarddisk), ProviderType::kMemory, {}, MountFlags::kWritable, {}, {}, {}, {}},
       std::move(harddisk)));
   for (const std::string_view path : {kCachePartition0, kCachePartition1}) {
+#if REX_PLATFORM_ANDROID
+    // A title can fill the entire partition with archive data. Keep that
+    // working set out of the app heap when persistent storage is available.
+    if (!mounts.scratch_root.empty()) {
+      const auto folder = mounts.scratch_root.parent_path() /
+                          (path == kCachePartition0 ? "cache0" : "cache1");
+      REX_TRY_VOID(Mount({std::string(path), ProviderType::kHostDirectory, folder,
+                          MountFlags::kWritable, {}, {}, {}, {}}));
+      continue;
+    }
+#endif
     REX_TRY_VOID(MountLayer(
         {std::string(path), ProviderType::kMemory, {}, MountFlags::kWritable, {}, {}, {}, {}},
         std::make_unique<MemoryLayer>(
