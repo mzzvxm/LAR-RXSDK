@@ -1,6 +1,7 @@
 #include "filesystem/host_layer.h"
 
 #include <algorithm>
+#include <atomic>
 #include <format>
 #include <fstream>
 #include <system_error>
@@ -23,6 +24,7 @@ namespace {
 constexpr u32 kAllocationUnits = 128 * 1024;
 constexpr std::string_view kWhiteoutFile = ".rexwhiteouts";
 constexpr std::string_view kPartialSuffix = ".rexpart";
+std::atomic<HostLayer::MoveHook> g_move_hook{nullptr};
 
 bool IsHostName(std::string_view name) {
   return !name.empty() && name != "." && name != ".." &&
@@ -95,6 +97,10 @@ class HostStream final : public NodeStream {
 
 HostLayer::HostLayer(std::filesystem::path root, bool writable, bool hides_bookkeeping)
     : root_(std::move(root)), writable_(writable), hides_bookkeeping_(hides_bookkeeping) {}
+
+void HostLayer::SetMoveHookForTesting(MoveHook hook) {
+  g_move_hook.store(hook, std::memory_order_release);
+}
 
 VolumeStat HostLayer::GetVolume() const {
   return {"STFS", 0, 255, kAllocationUnits, kAllocationUnits, 1, kBytesPerSector};
@@ -253,7 +259,19 @@ Result<void> HostLayer::Move(std::string_view from, std::string_view to, bool re
     return Err(BuildError(FileSystemError::kInvalidPath,
                           std::format("'{}' is not a valid host name", name)));
   }
-  return HostMove(HostPath(from), HostPath(to), replace_existing);
+  const std::filesystem::path source = HostPath(from);
+  const std::filesystem::path target = HostPath(to);
+  if (const MoveHook hook = g_move_hook.load(std::memory_order_acquire)) {
+    const int error = hook(source, target, replace_existing);
+    if (error == 0) {
+      return Ok();
+    }
+    return Err(BuildError(FileSystemError::kIO,
+                          std::format("cannot move '{}' to '{}', error {}",
+                                      string::PathToUTF8(source), string::PathToUTF8(target),
+                                      error)));
+  }
+  return HostMove(source, target, replace_existing);
 }
 
 Result<void> HostLayer::Truncate(std::string_view path) {

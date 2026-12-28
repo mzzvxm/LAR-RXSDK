@@ -49,6 +49,11 @@ class HostLayer final : public Layer {
                                   bool replace_existing) override;
   [[nodiscard]] Result<void> Truncate(std::string_view path) override;
 
+  /** Test hook that stands in for the host move and returns 0 or an errno value. */
+  using MoveHook = int (*)(const std::filesystem::path& from, const std::filesystem::path& to,
+                           bool replace_existing);
+  static void SetMoveHookForTesting(MoveHook hook);
+
  private:
   [[nodiscard]] std::filesystem::path HostPath(std::string_view path) const;
   [[nodiscard]] bool IsHidden(std::string_view path) const;

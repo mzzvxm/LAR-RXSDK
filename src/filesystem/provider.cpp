@@ -88,6 +88,62 @@ void ForEachNode(Node& node, const Visit& visit) {
   }
 }
 
+bool SamePublishedFile(Layer& layer, const std::string& first, const std::string& second) {
+  const auto left = layer.Stat(first);
+  const auto right = layer.Stat(second);
+  if (!left || !right || left->inode == 0 || right->inode == 0) {
+    return false;
+  }
+  return left->device == right->device && left->inode == right->inode;
+}
+
+bool ReadExactly(NodeStream& stream, std::span<u8> buffer, u64 offset) {
+  size_t done = 0;
+  while (done < buffer.size()) {
+    const auto read = stream.Read(buffer.subspan(done), offset + done);
+    if (!read || *read == 0 || *read > buffer.size() - done) {
+      return false;
+    }
+    done += *read;
+  }
+  return true;
+}
+
+bool SamePublishedBytes(Layer& copy_layer, const std::string& copy_path, Layer& source_layer,
+                        const std::string& source_path, u64 size) {
+  const auto copy_info = copy_layer.Stat(copy_path);
+  const auto source_info = source_layer.Stat(source_path);
+  if (!copy_info || !source_info || copy_info->info.size != size ||
+      source_info->info.size != size) {
+    return false;
+  }
+  if (size == 0) {
+    return true;
+  }
+  auto copy = copy_layer.Open(copy_path, Access::kReadAccess | Access::kReadData);
+  auto source = source_layer.Open(source_path, Access::kReadAccess | Access::kReadData);
+  if (!copy || !source) {
+    return false;
+  }
+  constexpr u64 kChunk = 64 * 1024;
+  const size_t chunk = static_cast<size_t>(std::min<u64>(size, kChunk));
+  std::vector<u8> left(chunk);
+  std::vector<u8> right(chunk);
+  for (u64 offset = 0; offset < size;) {
+    const size_t want = static_cast<size_t>(std::min<u64>(chunk, size - offset));
+    const std::span<u8> left_view(left.data(), want);
+    const std::span<u8> right_view(right.data(), want);
+    if (!ReadExactly(**copy, left_view, offset) || !ReadExactly(**source, right_view, offset)) {
+      return false;
+    }
+    if (!std::equal(left_view.begin(), left_view.end(), right_view.begin())) {
+      return false;
+    }
+    offset += want;
+  }
+  return true;
+}
+
 }  // namespace
 
 Provider::Provider(Key, MountEntry entry) : entry_(std::move(entry)) {}
@@ -631,7 +687,12 @@ Result<void> Provider::CopyUpNode(Node& node, bool may_wait) {
     }
   }
   if (auto moved = write.Move(partial, final_path, false); !moved) {
-    return fail(moved.error().message);
+    const bool published = SamePublishedFile(write, partial, final_path) ||
+                           SamePublishedBytes(write, final_path, from, source.path, size);
+    if (!published) {
+      return fail(moved.error().message);
+    }
+    remove_partial();
   }
   std::lock_guard lock(mutex_);
   node.backings_.insert(node.backings_.begin(), Backing{write_layer_, final_path});

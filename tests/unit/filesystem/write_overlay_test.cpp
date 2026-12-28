@@ -10,17 +10,23 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <filesystem>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
 #include <rex/logging/logger.h>
 
 #include "rex_test.h"
 
 #include "filesystem/fixture.h"
+#include "filesystem/host_layer.h"
 #include "fixture_dir.h"
 
 namespace {
@@ -80,6 +86,16 @@ std::filesystem::path Image() {
   return GetFixtureFolder() / "gdfx.iso";
 }
 
+#if !defined(_WIN32)
+int LinkThenFail(const std::filesystem::path& from, const std::filesystem::path& to, bool) {
+  return ::link(from.c_str(), to.c_str()) == 0 ? EACCES : errno;
+}
+
+struct MoveHookGuard {
+  ~MoveHookGuard() { rex::filesystem::HostLayer::SetMoveHookForTesting(nullptr); }
+};
+#endif
+
 }  // namespace
 
 REX_TEST_CASE_METHOD(Fixture, "Opening a disc image file for write copies nothing",
@@ -117,6 +133,77 @@ REX_TEST_CASE_METHOD(Fixture, "The first write copies the file and leaves the im
   CHECK(ReadHost(folder / "a.txt") == "Xlpha\n");
   CHECK(ReadHost(Image()) == before);
 }
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "A copy-up accepts a finished file with the same bytes in the write folder",
+                     "[filesystem][write_overlay]") {
+  const auto folder = GetTemp() / "writes";
+  REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
+                                                   .vfs_overlays = {},
+                                                   .vfs_write_overlay = folder,
+                                                   .scratch_root = {},
+                                                   .update_root = {},
+                                                   .game_flags = MountFlags::kNone}));
+  WriteHost(folder / "a.txt", "alpha\n");
+  {
+    auto writer = Open("game:\\a.txt", kReadWrite);
+    WriteGuest(*writer.file, "X", 0);
+  }
+  CHECK(ReadHost(folder / "a.txt") == "Xlpha\n");
+  CHECK_FALSE(std::filesystem::exists(folder / "a.txt.rexpart"));
+  CHECK(ReadText(*Open("game:\\a.txt").file) == "Xlpha\n");
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "A copy-up refuses a finished file with different bytes in the write folder",
+                     "[filesystem][write_overlay]") {
+  const auto folder = GetTemp() / "writes";
+  REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
+                                                   .vfs_overlays = {},
+                                                   .vfs_write_overlay = folder,
+                                                   .scratch_root = {},
+                                                   .update_root = {},
+                                                   .game_flags = MountFlags::kNone}));
+  WriteHost(folder / "a.txt", "other\n");
+  {
+    auto writer = Open("game:\\a.txt", kReadWrite);
+    const std::array<rex::u8, 1> patch{'X'};
+    auto written = writer.file->Write(patch, 0);
+    REQUIRE_FALSE(written);
+    CHECK(CodeOf(written.error()) == FileSystemError::kIO);
+  }
+  CHECK(ReadHost(folder / "a.txt") == "other\n");
+  CHECK_FALSE(std::filesystem::exists(folder / "a.txt.rexpart"));
+  CHECK(ReadText(*Open("game:\\a.txt").file) == "alpha\n");
+}
+
+#if !defined(_WIN32)
+REX_TEST_CASE_METHOD(Fixture,
+                     "A copy-up accepts two names for the copied file in the write folder",
+                     "[filesystem][write_overlay]") {
+  const auto folder = GetTemp() / "writes";
+  REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
+                                                   .vfs_overlays = {},
+                                                   .vfs_write_overlay = folder,
+                                                   .scratch_root = {},
+                                                   .update_root = {},
+                                                   .game_flags = MountFlags::kNone}));
+  rex::filesystem::HostLayer::SetMoveHookForTesting(&LinkThenFail);
+  MoveHookGuard guard;
+  {
+    auto writer = Open("game:\\a.txt", kReadWrite);
+    WriteGuest(*writer.file, "X", 0);
+  }
+  rex::filesystem::HostLayer::SetMoveHookForTesting(nullptr);
+  CHECK(ReadHost(folder / "a.txt") == "Xlpha\n");
+  CHECK_FALSE(std::filesystem::exists(folder / "a.txt.rexpart"));
+  CHECK(ReadText(*Open("game:\\a.txt").file) == "Xlpha\n");
+}
+
+#endif
 
 REX_TEST_CASE_METHOD(Fixture, "A read handle follows the copy", "[filesystem][write_overlay]") {
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
