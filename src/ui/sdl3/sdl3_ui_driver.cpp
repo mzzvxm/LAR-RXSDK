@@ -1,6 +1,7 @@
 #include "ui/sdl3/sdl3_ui_driver.h"
 
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <format>
@@ -25,6 +26,7 @@
 #include <rex/string/text.h>
 
 #include "ui/sdl3/message_box.h"
+#include "ui/sdl3/event_wait.h"
 #include "ui/sdl3/sdl_helper.h"
 #include "ui/sdl3/sdl_virtual_key.h"
 #include "ui/sdl3/video_scope.h"
@@ -206,6 +208,14 @@ struct SDL3UIDriver::State {
    * surface from the old window until it receives the new one.
    */
   std::array<ANativeWindow*, 2> held_windows{};
+  EventWake wake;
+  bool android_event_watch = false;
+
+  /** Called by SDL as each event is pushed; ends the Android event wait. */
+  static bool SDLCALL WatchWake(void* userdata, SDL_Event*) {
+    static_cast<State*>(userdata)->wake.Notify();
+    return true;
+  }
 
   /**
    * Reads the native window of the SDL window and holds a reference on it. The property lock keeps
@@ -604,6 +614,13 @@ Result<void> SDL3UIDriver::Initialize(IDriverContext& context) {
     REXUI_WARN("SDL_AddEventWatch failed, the window freezes while it is dragged: {}",
                SDL_GetError());
   }
+#if REX_PLATFORM_ANDROID
+  s.android_event_watch = SDL_AddEventWatch(&State::WatchWake, &s);
+  if (!s.android_event_watch) {
+    REXUI_WARN("SDL_AddEventWatch failed, input waits up to {} ms: {}", kAndroidEventPollMs,
+               SDL_GetError());
+  }
+#endif
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   rex::platform::SetRunInfo("sdl_video_driver", in_use ? in_use : "unknown");
 #endif
@@ -629,6 +646,12 @@ void SDL3UIDriver::Shutdown() {
     SDL_RemoveEventWatch(&State::WatchEvent, &s);
     s.event_watch = false;
   }
+#if REX_PLATFORM_ANDROID
+  if (s.android_event_watch) {
+    SDL_RemoveEventWatch(&State::WatchWake, &s);
+    s.android_event_watch = false;
+  }
+#endif
   if (s.video_started) {
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
     s.video_started = false;
@@ -929,6 +952,24 @@ bool SDL3UIDriver::WaitEvents(IUIEventListener& listener, u32 timeout_ms) {
   s.listener = &listener;
   s.modal_size = s.GetSizeInPixels();
   SDL_Event event;
+#if REX_PLATFORM_ANDROID
+  auto poll = [&] {
+    if (!SDL_PollEvent(&event)) {
+      return false;
+    }
+    s.Process(event);
+    while (SDL_PollEvent(&event)) {
+      s.Process(event);
+    }
+    return true;
+  };
+  WaitEventsAndroid(
+      timeout_ms, [] { return std::chrono::steady_clock::now(); }, poll,
+      [&s](std::chrono::steady_clock::time_point until, u64 seen) {
+        s.wake.SleepUntil(until, seen);
+      },
+      [&s] { return s.wake.Witness(); });
+#else
   const bool got = timeout_ms > 0 ? SDL_WaitEventTimeout(&event, static_cast<Sint32>(timeout_ms))
                                   : SDL_PollEvent(&event);
   if (got) {
@@ -937,18 +978,22 @@ bool SDL3UIDriver::WaitEvents(IUIEventListener& listener, u32 timeout_ms) {
       s.Process(event);
     }
   }
+#endif
   s.listener = nullptr;
   return !s.quit_requested;
 }
 
 void SDL3UIDriver::WakeUp() {
-  const State& s = *state_;
+  State& s = *state_;
   if (s.wakeup_event == 0) {
     return;
   }
   SDL_Event event{};
   event.type = s.wakeup_event;
   SDL_PushEvent(&event);
+#if REX_PLATFORM_ANDROID
+  s.wake.Notify();
+#endif
 }
 
 Result<u32> SDL3UIDriver::ShowMessageBox(MessageType type, std::string_view title,
