@@ -113,6 +113,42 @@ REX_TEST_CASE("Two writes to the same unknown XMA register log one line", "[kern
   CHECK(unknown[1].find("0602") != std::string::npos);
 }
 
+REX_TEST_CASE("An inline XMA kick finishes without scheduling a worker sweep", "[kernel][xma]") {
+  struct Decoder : rex::kernel::XMADecoder {
+    using XMADecoder::XMADecoder;
+    bool Enabled(rex::u32 ptr) { return contexts_[GetContextID(ptr)].IsEnabled(); }
+    rex::platform::WaitResult PollWorker() {
+      return rex::platform::Wait(work_event_.get(), false, std::chrono::milliseconds(0));
+    }
+  };
+  rex::test::KernelFixture fixture;
+  auto decoder = std::make_unique<Decoder>(StateOf(fixture.GetRuntime()).GetFunctionDispatcher());
+  REQUIRE(decoder->Setup() == rex::kernel::X_STATUS_SUCCESS);
+  const auto ptr = decoder->AllocateContext();
+  REQUIRE(ptr != 0);
+  auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
+  std::memset(memory->TranslateVirtual<rex::u8*>(ptr), 0, 64);
+  const auto address = memory->GetPhysicalAddress(ptr);
+
+  decoder->Pause();
+  decoder->PollWorker();  // Pause can signal while the worker is still starting.
+  static thread_local int attempts;
+  attempts = 0;
+  rex::kernel::XMAContext::SetWorkPreLockHookForTesting([] { ++attempts; });
+  const bool signaled = decoder->SignalContext(0x1940, address);
+  rex::kernel::XMAContext::SetWorkPreLockHookForTesting(nullptr);
+  const auto wake = decoder->PollWorker();
+  const bool enabled = decoder->Enabled(ptr);
+  decoder->Resume();
+
+  CHECK(signaled);
+  CHECK(attempts == 1);
+  CHECK_FALSE(enabled);
+  CHECK(wake == rex::platform::WaitResult::kTimeout);
+  CHECK(decoder->BlockOnContext(ptr, true));
+  decoder->ReleaseContext(ptr);
+}
+
 REX_TEST_CASE("Signaling an XMA context outside the context array writes no register",
               "[kernel][xma]") {
   rex::test::KernelFixture fixture;

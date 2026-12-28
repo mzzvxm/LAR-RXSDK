@@ -106,7 +106,6 @@ void XMADecoder::WorkerThreadMain(const std::stop_token& stop) {
       XMAContext& context = contexts_[n];
       bool worked = context.Work();
       if (worked) {
-        context.SignalWorkDone();
         REX_PERF_INC("xma_frames_decoded");
       }
       did_work = did_work || worked;
@@ -262,12 +261,12 @@ void XMADecoder::WriteRegister(u32 addr, u32 value) {
       if (kicked_value & 1) {
         u32 context_id = base_context_id + i;
         auto& context = contexts_[context_id];
-        if (context.Work()) {
-          context.SignalWorkDone();
-        }
+        context.Work();
       }
     }
-    work_event_->Set();
+    // Every kicked context has had its inline attempt. A concurrent kick makes
+    // its own attempt, and WaitIdle synchronizes on the context mutex. Waking
+    // the worker here would just scan all 320 contexts again.
   } else if (r >= XMARegister::Context0Lock && r <= XMARegister::Context9Lock) {
     // XMADisableContext writes the lock registers.
     u32 base_context_id = (r - XMARegister::Context0Lock) * 32;

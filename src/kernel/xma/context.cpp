@@ -46,8 +46,7 @@ std::atomic<void (*)()> g_work_pre_lock_hook{nullptr};
 const u32 XMAContext::kBitsPerPacketHeader;
 const u32 XMAContext::kOutputMaxSizeBytes;
 
-XMAContext::XMAContext()
-    : work_completion_event_(rex::platform::Event::CreateAutoResetEvent(false)) {}
+XMAContext::XMAContext() = default;
 
 XMAContext::~XMAContext() {
   if (av_packet_) {
