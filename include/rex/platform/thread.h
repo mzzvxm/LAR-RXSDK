@@ -296,9 +296,7 @@ std::jthread Spawn(std::string_view name, F&& fn) {
 
 }  // namespace rex::platform
 
-#if REX_PLATFORM_ANDROID
-#include <vector>
-#elif REX_PLATFORM_LINUX || REX_PLATFORM_MAC
+#if REX_PLATFORM_LINUX || REX_PLATFORM_MAC
 #if REX_PLATFORM_MAC && !defined(_XOPEN_SOURCE)
 #define _XOPEN_SOURCE 700
 #endif
@@ -347,7 +345,8 @@ struct REX_API Fiber {
   bool is_thread_fiber_ = false;
 #elif REX_PLATFORM_ANDROID
   void* stack_pointer_ = nullptr;
-  std::vector<u8> stack_;
+  void* stack_mapping_ = nullptr; /**< Page-aligned mapping whose first page is a guard page. */
+  size_t stack_mapping_size_ = 0;
   bool is_thread_fiber_ = false;
 #elif REX_PLATFORM_LINUX || REX_PLATFORM_MAC
   ucontext_t context_{};

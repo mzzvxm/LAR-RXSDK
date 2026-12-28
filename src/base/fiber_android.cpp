@@ -4,12 +4,16 @@
 #include <rex/platform/thread.h>
 
 #include <android/log.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <memory>
+
+#include "base/fiber_stack_guard.h"
 
 extern "C" void rex_fiber_switch(void** save_stack_pointer, void* load_stack_pointer);
 extern "C" void rex_fiber_start();
@@ -39,6 +43,11 @@ u64 ReadFpcr() {
   asm volatile("mrs %0, fpcr" : "=r"(value));
   return value;
 }
+
+size_t FiberPageSize() {
+  const long page_size = sysconf(_SC_PAGESIZE);
+  return page_size > 0 ? static_cast<size_t>(page_size) : size_t{4096};
+}
 }  // namespace
 
 Fiber* Fiber::GetCurrent() {
@@ -53,11 +62,26 @@ Fiber* Fiber::ConvertCurrentThread() {
 }
 
 Fiber* Fiber::Create(size_t stack_size, void (*entry)(void*), void* arg) {
-  auto f = std::make_unique<Fiber>();
-  f->stack_.resize(stack_size);
+  const size_t page_size = FiberPageSize();
+  const auto layout = detail::ComputeFiberStackLayout(stack_size, page_size);
+  if (!layout.valid) {
+    return nullptr;
+  }
+  void* base = mmap(nullptr, layout.mapping_size, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (base == MAP_FAILED) {
+    return nullptr;
+  }
+  if (mprotect(base, layout.guard_size, PROT_NONE) != 0) {
+    munmap(base, layout.mapping_size);
+    return nullptr;
+  }
 
-  const auto top =
-      reinterpret_cast<uintptr_t>(f->stack_.data() + f->stack_.size()) & ~uintptr_t{15};
+  auto f = std::make_unique<Fiber>();
+  f->stack_mapping_ = base;
+  f->stack_mapping_size_ = layout.mapping_size;
+  // The stack grows down from the high end of the mapping; the low page stays inaccessible.
+  const uintptr_t top = reinterpret_cast<uintptr_t>(base) + layout.mapping_size;
   auto* frame = reinterpret_cast<u64*>(top - kFrameSlots * sizeof(u64));
   std::memset(frame, 0, kFrameSlots * sizeof(u64));
   frame[kSlotEntry] = reinterpret_cast<u64>(entry);
@@ -84,6 +108,11 @@ void Fiber::Destroy() {
     }
   } else {
     assert(this != g_current_fiber && "Destroy called on the currently running fiber");
+    if (stack_mapping_) {
+      munmap(stack_mapping_, stack_mapping_size_);
+      stack_mapping_ = nullptr;
+      stack_mapping_size_ = 0;
+    }
   }
   delete this;
 }
