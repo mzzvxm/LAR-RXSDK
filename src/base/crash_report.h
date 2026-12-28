@@ -46,7 +46,7 @@ struct FaultReport {
 };
 
 /** Takes the report guard. */
-bool BeginReport();
+REX_API bool BeginReport();
 
 /**
  * Blocks a thread that faults while another thread holds the report guard, until the process
@@ -67,10 +67,10 @@ bool IsCrashReporterInstalled();
 void ReportFault(const FaultReport& fault);
 
 /** Writes the banner, a message line and the backtrace. */
-void ReportMessage(std::string_view message);
+REX_API void ReportMessage(std::string_view message);
 
 /** Writes the closing line, flushes the log and shows the dialog when the options ask for it. */
-void EndReport();
+REX_API void EndReport();
 
 /**
  * Names the module that holds a host code address, without allocating or locking.
@@ -112,7 +112,7 @@ void UninstallPlatform();
 
 #if !REX_PLATFORM_WIN32
 /** Sends every later report line through WriteRaw instead of the logger. */
-void UseRawOutput();
+REX_API void UseRawOutput();
 
 /**
  * Writes a report line to stderr and the log file without allocating or locking.
