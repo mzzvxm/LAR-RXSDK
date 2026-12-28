@@ -37,11 +37,19 @@ using rex::filesystem::MoveHostPath;
 
 struct FakeOps {
   int exclusive_error = 0;
+  bool folder = false;
+  int link_error = 0;
+  int unlink_error = 0;
   int destination_error = 0;
   int rename_error = 0;
   int exclusive_calls = 0;
+  int link_calls = 0;
+  int unlink_calls = 0;
   int destination_calls = 0;
   int rename_calls = 0;
+  std::string link_from;
+  std::string link_to;
+  std::string unlink_path;
   std::string checked_path;
   std::string rename_from;
   std::string rename_to;
@@ -52,6 +60,25 @@ struct FakeOps {
     FakeOps& ops = *Self(context);
     ++ops.exclusive_calls;
     return ops.exclusive_error;
+  }
+
+  static bool IsDirectory(void* context, const char*) {
+    return Self(context)->folder;
+  }
+
+  static int Link(void* context, const char* from, const char* to) {
+    FakeOps& ops = *Self(context);
+    ++ops.link_calls;
+    ops.link_from = from;
+    ops.link_to = to;
+    return ops.link_error;
+  }
+
+  static int Unlink(void* context, const char* path) {
+    FakeOps& ops = *Self(context);
+    ++ops.unlink_calls;
+    ops.unlink_path = path;
+    return ops.unlink_error;
   }
 
   static int Destination(void* context, const char* path) {
@@ -69,7 +96,9 @@ struct FakeOps {
     return ops.rename_error;
   }
 
-  HostMoveOps Ops() { return {&Exclusive, &Destination, &Rename, this}; }
+  HostMoveOps Ops() {
+    return {&Exclusive, &IsDirectory, &Link, &Unlink, &Destination, &Rename, this};
+  }
 
   int Run(bool replace_existing, const char* from = "old-file", const char* to = "new-file") {
     return MoveHostPath(from, to, replace_existing, Ops());
@@ -83,6 +112,8 @@ REX_TEST_CASE("host move: a free destination uses the exclusive move when there 
   FakeOps ops;
   CHECK(ops.Run(false) == 0);
   CHECK(ops.exclusive_calls == 1);
+  CHECK(ops.link_calls == 0);
+  CHECK(ops.unlink_calls == 0);
   CHECK(ops.destination_calls == 0);
   CHECK(ops.rename_calls == 0);
 }
@@ -93,61 +124,10 @@ REX_TEST_CASE("host move: a taken destination with no replace stops at the exclu
   ops.exclusive_error = EEXIST;
   CHECK(ops.Run(false) == EEXIST);
   CHECK(ops.exclusive_calls == 1);
+  CHECK(ops.link_calls == 0);
+  CHECK(ops.unlink_calls == 0);
   CHECK(ops.destination_calls == 0);
   CHECK(ops.rename_calls == 0);
-}
-
-REX_TEST_CASE("host move: without an exclusive move a free destination is checked and renamed",
-              "[filesystem][host]") {
-  for (const char* from : {"old-file", "old-folder"}) {
-    for (const char* to : {"new-file", "new-folder"}) {
-      FakeOps ops;
-      ops.exclusive_error = ENOSYS;
-      CHECK(ops.Run(false, from, to) == 0);
-      CHECK(ops.exclusive_calls == 1);
-      CHECK(ops.destination_calls == 1);
-      CHECK(ops.rename_calls == 1);
-      CHECK(ops.checked_path == to);
-      CHECK(ops.rename_from == from);
-      CHECK(ops.rename_to == to);
-    }
-  }
-}
-
-REX_TEST_CASE("host move: without an exclusive move a taken destination is never renamed",
-              "[filesystem][host]") {
-  for (const char* from : {"old-file", "old-folder"}) {
-    for (const char* to : {"new-file", "new-folder"}) {
-      FakeOps ops;
-      ops.exclusive_error = ENOSYS;
-      ops.destination_error = EEXIST;
-      CHECK(ops.Run(false, from, to) == EEXIST);
-      CHECK(ops.exclusive_calls == 1);
-      CHECK(ops.destination_calls == 1);
-      CHECK(ops.rename_calls == 0);
-    }
-  }
-}
-
-REX_TEST_CASE("host move: a replacement is a plain rename for a free or taken destination",
-              "[filesystem][host]") {
-  for (const bool exclusive_available : {true, false}) {
-    for (const bool taken : {false, true}) {
-      for (const char* from : {"old-file", "old-folder"}) {
-        for (const char* to : {"new-file", "new-folder"}) {
-          FakeOps ops;
-          ops.exclusive_error = exclusive_available ? (taken ? EEXIST : 0) : ENOSYS;
-          ops.destination_error = taken ? EEXIST : 0;
-          CHECK(ops.Run(true, from, to) == 0);
-          CHECK(ops.exclusive_calls == 0);
-          CHECK(ops.destination_calls == 0);
-          CHECK(ops.rename_calls == 1);
-          CHECK(ops.rename_from == from);
-          CHECK(ops.rename_to == to);
-        }
-      }
-    }
-  }
 }
 
 REX_TEST_CASE("host move: other exclusive move errors are not retried", "[filesystem][host]") {
@@ -156,14 +136,129 @@ REX_TEST_CASE("host move: other exclusive move errors are not retried", "[filesy
     ops.exclusive_error = error;
     CHECK(ops.Run(false) == error);
     CHECK(ops.exclusive_calls == 1);
+    CHECK(ops.link_calls == 0);
     CHECK(ops.destination_calls == 0);
     CHECK(ops.rename_calls == 0);
+  }
+}
+
+REX_TEST_CASE("host move: without an exclusive move a file is linked and then unlinked",
+              "[filesystem][host]") {
+  FakeOps ops;
+  ops.exclusive_error = ENOSYS;
+  CHECK(ops.Run(false, "old-file", "new-file") == 0);
+  CHECK(ops.exclusive_calls == 1);
+  CHECK(ops.link_calls == 1);
+  CHECK(ops.link_from == "old-file");
+  CHECK(ops.link_to == "new-file");
+  CHECK(ops.unlink_calls == 1);
+  CHECK(ops.unlink_path == "old-file");
+  CHECK(ops.destination_calls == 0);
+  CHECK(ops.rename_calls == 0);
+}
+
+REX_TEST_CASE("host move: without an exclusive move a folder is checked and renamed",
+              "[filesystem][host]") {
+  for (const bool taken : {false, true}) {
+    FakeOps ops;
+    ops.exclusive_error = ENOSYS;
+    ops.folder = true;
+    ops.destination_error = taken ? EEXIST : 0;
+    CHECK(ops.Run(false, "old-folder", "new-folder") == (taken ? EEXIST : 0));
+    CHECK(ops.exclusive_calls == 1);
+    CHECK(ops.link_calls == 0);
+    CHECK(ops.unlink_calls == 0);
+    CHECK(ops.destination_calls == 1);
+    CHECK(ops.checked_path == "new-folder");
+    CHECK(ops.rename_calls == (taken ? 0 : 1));
+  }
+}
+
+REX_TEST_CASE("host move: a competing file stops the link without deleting or renaming",
+              "[filesystem][host]") {
+  FakeOps ops;
+  ops.exclusive_error = ENOSYS;
+  ops.link_error = EEXIST;
+  CHECK(ops.Run(false) == EEXIST);
+  CHECK(ops.exclusive_calls == 1);
+  CHECK(ops.link_calls == 1);
+  CHECK(ops.unlink_calls == 0);
+  CHECK(ops.destination_calls == 0);
+  CHECK(ops.rename_calls == 0);
+}
+
+REX_TEST_CASE("host move: when links are unsupported a file is checked and renamed",
+              "[filesystem][host]") {
+  for (const int link_error : {EPERM, EMLINK, EINVAL, ENOSYS, ENOTSUP}) {
+    for (const bool taken : {false, true}) {
+      FakeOps ops;
+      ops.exclusive_error = ENOSYS;
+      ops.link_error = link_error;
+      ops.destination_error = taken ? EEXIST : 0;
+      CHECK(ops.Run(false) == (taken ? EEXIST : 0));
+      CHECK(ops.exclusive_calls == 1);
+      CHECK(ops.link_calls == 1);
+      CHECK(ops.unlink_calls == 0);
+      CHECK(ops.destination_calls == 1);
+      CHECK(ops.rename_calls == (taken ? 0 : 1));
+    }
+  }
+}
+
+REX_TEST_CASE("host move: other link errors are returned without a rename", "[filesystem][host]") {
+  for (const int error : {EACCES, EROFS, EXDEV, ENOENT, EIO, ENOSPC}) {
+    FakeOps ops;
+    ops.exclusive_error = ENOSYS;
+    ops.link_error = error;
+    CHECK(ops.Run(false) == error);
+    CHECK(ops.exclusive_calls == 1);
+    CHECK(ops.link_calls == 1);
+    CHECK(ops.unlink_calls == 0);
+    CHECK(ops.destination_calls == 0);
+    CHECK(ops.rename_calls == 0);
+  }
+}
+
+REX_TEST_CASE("host move: a failed unlink leaves both names and deletes nothing",
+              "[filesystem][host]") {
+  FakeOps ops;
+  ops.exclusive_error = ENOSYS;
+  ops.unlink_error = EACCES;
+  CHECK(ops.Run(false) == EACCES);
+  CHECK(ops.link_calls == 1);
+  CHECK(ops.unlink_calls == 1);
+  CHECK(ops.destination_calls == 0);
+  CHECK(ops.rename_calls == 0);
+}
+
+REX_TEST_CASE("host move: a replacement is a plain rename for a free or taken destination",
+              "[filesystem][host]") {
+  for (const bool exclusive_available : {true, false}) {
+    for (const bool taken : {false, true}) {
+      for (const bool folder : {false, true}) {
+        FakeOps ops;
+        ops.folder = folder;
+        ops.exclusive_error = exclusive_available ? (taken ? EEXIST : 0) : ENOSYS;
+        ops.link_error = taken ? EEXIST : 0;
+        ops.destination_error = taken ? EEXIST : 0;
+        CHECK(ops.Run(true, folder ? "old-folder" : "old-file",
+                      folder ? "new-folder" : "new-file") == 0);
+        CHECK(ops.exclusive_calls == 0);
+        CHECK(ops.link_calls == 0);
+        CHECK(ops.unlink_calls == 0);
+        CHECK(ops.destination_calls == 0);
+        CHECK(ops.rename_calls == 1);
+        CHECK(ops.rename_from == (folder ? "old-folder" : "old-file"));
+        CHECK(ops.rename_to == (folder ? "new-folder" : "new-file"));
+      }
+    }
   }
 }
 
 REX_TEST_CASE("host move: a destination check failure stops before renaming", "[filesystem][host]") {
   FakeOps ops;
   ops.exclusive_error = ENOSYS;
+  ops.folder = true;
   ops.destination_error = EACCES;
   CHECK(ops.Run(false) == EACCES);
   CHECK(ops.destination_calls == 1);
@@ -175,6 +270,7 @@ REX_TEST_CASE("host move: rename errors are reported for both policies", "[files
     for (const bool replace_existing : {false, true}) {
       FakeOps ops;
       ops.exclusive_error = ENOSYS;
+      ops.folder = !replace_existing;
       ops.rename_error = error;
       CHECK(ops.Run(replace_existing) == error);
       CHECK(ops.rename_calls == 1);
@@ -184,41 +280,6 @@ REX_TEST_CASE("host move: rename errors are reported for both policies", "[files
 
 #if !defined(_WIN32)
 namespace {
-
-struct RealOps {
-  bool exclusive_available = true;
-
-  static int Exclusive(void* context, const char* from, const char* to) {
-    if (!static_cast<RealOps*>(context)->exclusive_available) {
-      return ENOSYS;
-    }
-#if defined(__linux__)
-    return renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE) == 0 ? 0 : errno;
-#else
-    (void)from;
-    (void)to;
-    return ENOSYS;
-#endif
-  }
-
-  static int Destination(void*, const char* path) {
-    struct stat st {};
-    if (lstat(path, &st) == 0) {
-      return EEXIST;
-    }
-    return errno == ENOENT ? 0 : errno;
-  }
-
-  static int Rename(void*, const char* from, const char* to) {
-    return rename(from, to) == 0 ? 0 : errno;
-  }
-
-  int Run(const std::filesystem::path& from, const std::filesystem::path& to,
-          bool replace_existing) {
-    const HostMoveOps kOps{&Exclusive, &Destination, &Rename, this};
-    return MoveHostPath(from.c_str(), to.c_str(), replace_existing, kOps);
-  }
-};
 
 void WriteFile(const std::filesystem::path& path, std::string_view text) {
   std::ofstream stream(path, std::ios::binary | std::ios::trunc);
@@ -237,6 +298,83 @@ std::filesystem::path FreshFolder(const char* name) {
   std::filesystem::create_directories(folder);
   return folder;
 }
+
+struct RealOps {
+  bool exclusive_available = true;
+  bool publish_in_exclusive = false;
+  bool publish_in_source_check = false;
+  std::filesystem::path publish_path;
+  std::string publish_text = "other writer";
+  int link_error = 0;
+  int unlink_error = 0;
+  int exclusive_calls = 0;
+  int link_calls = 0;
+  int unlink_calls = 0;
+  int destination_calls = 0;
+  int rename_calls = 0;
+
+  void Publish() const {
+    if (!publish_path.empty()) WriteFile(publish_path, publish_text);
+  }
+
+  static RealOps* Self(void* context) { return static_cast<RealOps*>(context); }
+
+  static int Exclusive(void* context, const char* from, const char* to) {
+    RealOps& ops = *Self(context);
+    ++ops.exclusive_calls;
+    if (ops.publish_in_exclusive) ops.Publish();
+    if (!ops.exclusive_available) return ENOSYS;
+#if defined(__linux__)
+    return renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE) == 0 ? 0 : errno;
+#else
+    (void)from;
+    (void)to;
+    return ENOSYS;
+#endif
+  }
+
+  static bool IsDirectory(void* context, const char* path) {
+    RealOps& ops = *Self(context);
+    struct stat st {};
+    const bool folder = lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
+    if (ops.publish_in_source_check) ops.Publish();
+    return folder;
+  }
+
+  static int Link(void* context, const char* from, const char* to) {
+    RealOps& ops = *Self(context);
+    ++ops.link_calls;
+    if (ops.link_error != 0) return ops.link_error;
+    return link(from, to) == 0 ? 0 : errno;
+  }
+
+  static int Unlink(void* context, const char* path) {
+    RealOps& ops = *Self(context);
+    ++ops.unlink_calls;
+    if (ops.unlink_error != 0) return ops.unlink_error;
+    return unlink(path) == 0 ? 0 : errno;
+  }
+
+  static int Destination(void* context, const char* path) {
+    ++Self(context)->destination_calls;
+    struct stat st {};
+    if (lstat(path, &st) == 0) {
+      return EEXIST;
+    }
+    return errno == ENOENT ? 0 : errno;
+  }
+
+  static int Rename(void* context, const char* from, const char* to) {
+    ++Self(context)->rename_calls;
+    return rename(from, to) == 0 ? 0 : errno;
+  }
+
+  int Run(const std::filesystem::path& from, const std::filesystem::path& to,
+          bool replace_existing) {
+    const HostMoveOps kOps{&Exclusive, &IsDirectory, &Link, &Unlink, &Destination, &Rename, this};
+    return MoveHostPath(from.c_str(), to.c_str(), replace_existing, kOps);
+  }
+};
 
 }  // namespace
 
@@ -269,6 +407,7 @@ REX_TEST_CASE("host move: on POSIX files and folders move under every policy and
         CHECK(ops.Run(from, to, replace_existing) == 0);
         CHECK_FALSE(std::filesystem::exists(from));
         CHECK(ReadFile(to / "file.bin") == "contents");
+        CHECK(ops.link_calls == 0);
         std::filesystem::remove_all(folder);
       }
       // A file onto a taken name.
@@ -328,6 +467,7 @@ REX_TEST_CASE("host move: on POSIX a missing source is reported before a rename"
   ops.exclusive_available = false;
   CHECK(ops.Run(folder / "absent.bin", folder / "new.bin", false) == ENOENT);
   CHECK_FALSE(std::filesystem::exists(folder / "new.bin"));
+  CHECK(ops.rename_calls == 0);
   std::filesystem::remove_all(folder);
 }
 
@@ -343,6 +483,103 @@ REX_TEST_CASE("host move: on POSIX a replacement replaces a target that appeared
   CHECK(ops.Run(from, to, true) == 0);
   CHECK_FALSE(std::filesystem::exists(from));
   CHECK(ReadFile(to) == "save");
+  CHECK(ops.exclusive_calls == 0);
+  CHECK(ops.link_calls == 0);
+  std::filesystem::remove_all(folder);
+}
+
+REX_TEST_CASE("host move: on POSIX a competing file after the check survives the exclusive move",
+              "[filesystem][host]") {
+  const auto folder = FreshFolder("race_exclusive");
+  const auto from = folder / "old.bin";
+  const auto to = folder / "new.bin";
+  WriteFile(from, "save");
+  RealOps ops;
+  ops.exclusive_available = true;
+  ops.publish_in_exclusive = true;
+  ops.publish_path = to;
+  CHECK(ops.Run(from, to, false) == EEXIST);
+  CHECK(ReadFile(from) == "save");
+  CHECK(ReadFile(to) == "other writer");
+  CHECK(ops.exclusive_calls == 1);
+  CHECK(ops.link_calls == 0);
+  CHECK(ops.unlink_calls == 0);
+  CHECK(ops.rename_calls == 0);
+  std::filesystem::remove_all(folder);
+}
+
+REX_TEST_CASE("host move: on POSIX a competing file after the check survives the hard link",
+              "[filesystem][host]") {
+  const auto folder = FreshFolder("race_link");
+  const auto from = folder / "old.bin";
+  const auto to = folder / "new.bin";
+  WriteFile(from, "save");
+  RealOps ops;
+  ops.exclusive_available = false;
+  ops.publish_in_source_check = true;
+  ops.publish_path = to;
+  CHECK(ops.Run(from, to, false) == EEXIST);
+  CHECK(ReadFile(from) == "save");
+  CHECK(ReadFile(to) == "other writer");
+  CHECK(ops.exclusive_calls == 1);
+  CHECK(ops.link_calls == 1);
+  CHECK(ops.unlink_calls == 0);
+  CHECK(ops.rename_calls == 0);
+  std::filesystem::remove_all(folder);
+}
+
+REX_TEST_CASE("host move: on POSIX a failed unlink leaves both names and deletes nothing",
+              "[filesystem][host]") {
+  const auto folder = FreshFolder("unlink_error");
+  const auto from = folder / "old.bin";
+  const auto to = folder / "new.bin";
+  WriteFile(from, "save");
+  RealOps ops;
+  ops.exclusive_available = false;
+  ops.unlink_error = EACCES;
+  CHECK(ops.Run(from, to, false) == EACCES);
+  CHECK(std::filesystem::exists(from));
+  CHECK(std::filesystem::exists(to));
+  std::error_code ec;
+  CHECK((std::filesystem::equivalent(from, to, ec) && !ec));
+  CHECK(ReadFile(from) == "save");
+  CHECK(ReadFile(to) == "save");
+  CHECK(ops.unlink_calls == 1);
+  CHECK(ops.rename_calls == 0);
+  std::filesystem::remove_all(folder);
+}
+
+REX_TEST_CASE("host move: on POSIX without hard links a free destination is checked and renamed",
+              "[filesystem][host]") {
+  const auto folder = FreshFolder("no_links");
+  const auto from = folder / "old.bin";
+  const auto to = folder / "new.bin";
+  WriteFile(from, "save");
+  RealOps ops;
+  ops.exclusive_available = false;
+  ops.link_error = EPERM;
+  CHECK(ops.Run(from, to, false) == 0);
+  CHECK_FALSE(std::filesystem::exists(from));
+  CHECK(ReadFile(to) == "save");
+  CHECK(ops.destination_calls == 1);
+  CHECK(ops.rename_calls == 1);
+  std::filesystem::remove_all(folder);
+}
+
+REX_TEST_CASE("host move: on POSIX without hard links a taken destination is never renamed",
+              "[filesystem][host]") {
+  const auto folder = FreshFolder("no_links_taken");
+  const auto from = folder / "old.bin";
+  const auto to = folder / "new.bin";
+  WriteFile(from, "save");
+  WriteFile(to, "existing");
+  RealOps ops;
+  ops.exclusive_available = false;
+  ops.link_error = EPERM;
+  CHECK(ops.Run(from, to, false) == EEXIST);
+  CHECK(ReadFile(from) == "save");
+  CHECK(ReadFile(to) == "existing");
+  CHECK(ops.rename_calls == 0);
   std::filesystem::remove_all(folder);
 }
 #endif

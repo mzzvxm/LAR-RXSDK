@@ -55,6 +55,19 @@ int PlainRename(void* /*context*/, const char* from, const char* to) {
   return rename(from, to) == 0 ? 0 : errno;
 }
 
+bool SourceIsDirectory(void* /*context*/, const char* path) {
+  struct stat st{};
+  return lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+int HardLink(void* /*context*/, const char* from, const char* to) {
+  return link(from, to) == 0 ? 0 : errno;
+}
+
+int RemoveLink(void* /*context*/, const char* path) {
+  return unlink(path) == 0 ? 0 : errno;
+}
+
 int NativeExclusiveMove(void* /*context*/, const char* from, const char* to) {
 #if defined(__ANDROID__)
   // Bionic declares renameat2 only from API 30; the syscall itself is in the kernels Android
@@ -84,6 +97,9 @@ int MovePath(const std::filesystem::path& from, const std::filesystem::path& to,
              bool replace_existing) {
   constexpr HostMoveOps kOps{
       .exclusive_move = &NativeExclusiveMove,
+      .is_directory = &SourceIsDirectory,
+      .link = &HardLink,
+      .unlink = &RemoveLink,
       .destination_exists = &DestinationExists,
       .rename = &PlainRename,
       .context = nullptr,

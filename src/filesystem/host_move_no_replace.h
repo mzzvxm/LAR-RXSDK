@@ -7,6 +7,9 @@ namespace rex::filesystem {
 // Host file system operations used by a move. Each callback returns 0 on success or an errno value.
 struct HostMoveOps {
   int (*exclusive_move)(void* context, const char* from, const char* to) = nullptr;
+  bool (*is_directory)(void* context, const char* path) = nullptr;
+  int (*link)(void* context, const char* from, const char* to) = nullptr;
+  int (*unlink)(void* context, const char* from) = nullptr;
   int (*destination_exists)(void* context, const char* path) = nullptr;
   int (*rename)(void* context, const char* from, const char* to) = nullptr;
   void* context = nullptr;
@@ -17,11 +20,24 @@ inline bool NoNativeExclusiveMove(int error) {
   return error == EINVAL || error == ENOSYS || error == ENOTSUP || error == EOPNOTSUPP;
 }
 
+// True for the errors a platform returns when a hard link cannot be made from this source.
+inline bool NoHardLink(int error) {
+  return error == EPERM || error == EMLINK || error == EINVAL || error == ENOSYS ||
+         error == ENOTSUP || error == EOPNOTSUPP;
+}
+
 // Moves a file or folder. A move that may replace the destination is a plain replacing rename, so a
-// target that appeared after the caller looked is replaced as the caller asked. A move that must
-// keep the destination uses the platform's exclusive rename when it has one; otherwise it checks
-// that the destination is free and then renames. Files and folders follow the same rules, and no
-// link or unlink is used, so a move never leaves two names for one file behind.
+// target that appeared after the caller looked is replaced as the caller asked.
+//
+// A move that must keep the destination uses the platform's exclusive rename when it has one. When
+// it does not, a regular file is moved with a hard link and then the old name is removed. No
+// rollback deletes the new name: if removing the old name fails, both names stay and name the same
+// file, which is harmless and the next start may remove one if both are still the same file. A
+// folder has no link step and goes straight to the check and rename below.
+//
+// If the system has neither an exclusive rename nor hard links, the destination is checked and then
+// renamed. Another writer can create the destination between the check and the rename, and its file
+// is then replaced.
 inline int MoveHostPath(const char* from, const char* to, bool replace_existing,
                         const HostMoveOps& ops) {
   if (replace_existing) {
@@ -34,6 +50,20 @@ inline int MoveHostPath(const char* from, const char* to, bool replace_existing,
   if (!NoNativeExclusiveMove(exclusive)) {
     return exclusive;
   }
+  const bool folder = ops.is_directory && ops.is_directory(ops.context, from);
+  if (!folder && ops.link && ops.unlink) {
+    const int linked = ops.link(ops.context, from, to);
+    if (linked == 0) {
+      const int unlinked = ops.unlink(ops.context, from);
+      return unlinked == 0 ? 0 : unlinked;
+    }
+    if (linked == EEXIST || !NoHardLink(linked)) {
+      return linked;
+    }
+  }
+  // Neither an exclusive rename nor a hard link works here: check the destination and rename.
+  // Another writer can create the destination between the check and the rename and have its file
+  // replaced.
   if (const int error = ops.destination_exists(ops.context, to); error != 0) {
     return error;
   }
