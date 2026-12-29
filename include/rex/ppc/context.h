@@ -195,11 +195,19 @@ struct CRRegister {
   void SetFromMask(simde__m128 mask, int imm) noexcept {
 #if defined(SIMDE_ARM_NEON_A64V8_NATIVE)
     if (imm == 0xF) {
+#if defined(__APPLE__)
+      // On Apple silicon one reduction is faster when both CR bits are used.
+      const auto lanes = vreinterpretq_u32_f32(mask);
+      const auto count = vaddvq_u32(vshrq_n_u32(lanes, 31));
+      lt = count == 4;
+      eq = count == 0;
+#else
       // The largest signed lane is negative only when every sign bit is set.
       const auto lanes = vreinterpretq_s32_f32(mask);
       lt = vmaxvq_s32(lanes) < 0;
-      gt = 0;
       eq = vminvq_s32(lanes) >= 0;
+#endif
+      gt = 0;
       so = 0;
       return;
     }
