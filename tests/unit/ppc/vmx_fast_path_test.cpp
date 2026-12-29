@@ -108,6 +108,21 @@ void TestLoadMasks() {
   }
 }
 
+void TestExtrema() {
+#if defined(SIMDE_ARM_NEON_A64V8_NATIVE)
+  const auto a = MakeRegister(0x80000000u, 0, 0x7f812345u, 0xffc12345u);
+  const auto b = MakeRegister(0, 0x80000000u, 0x3f800000u, 0x7f800001u);
+  const auto x = simde_mm_castsi128_ps(Load(a.u8));
+  const auto y = simde_mm_castsi128_ps(Load(b.u8));
+  const auto hi = Extremum<true>(x, y);
+  const auto lo = Extremum<false>(x, y);
+  const auto want_hi = MakeRegister(0, 0, 0x7fc12345u, 0xffc12345u);
+  const auto want_lo = MakeRegister(0x80000000u, 0x80000000u, 0x7fc12345u, 0xffc12345u);
+  Check(std::memcmp(&hi, &want_hi, 16) == 0, "vmaxfp", "zero and NaN", 0);
+  Check(std::memcmp(&lo, &want_lo, 16) == 0, "vminfp", "zero and NaN", 0);
+#endif
+}
+
 void TestConvertWord() {
   const auto saved = FPSCRPlatform::GetCSR();
   const int expected[][4] = {{2, 2, 3, 2}, {-2, -2, -2, -3}, {INT_MAX, INT_MAX - 1,
@@ -1670,6 +1685,7 @@ void TestSaturatingPacks() {
 int main() {
   std::printf("target path: %s\n", PathName());
   TestLoadMasks();
+  TestExtrema();
   TestConvertWord();
   TestCompareMask();
   TestPermuteBytes();

@@ -204,6 +204,19 @@ inline simde__m128i ShuffleLoadBytes(simde__m128i data, simde__m128i mask) {
 #endif
 }
 
+// VMX distinguishes the signs of zero and propagates a quiet NaN. ARM
+// prefers a signaling NaN in b to a quiet NaN in a, so handle a first.
+template <bool Maximum>
+inline simde__m128 Extremum(simde__m128 a, simde__m128 b) {
+#if defined(SIMDE_ARM_NEON_A64V8_NATIVE)
+  const auto result = Maximum ? vmaxq_f32(a, b) : vminq_f32(a, b);
+  const auto quiet = vorrq_u32(vreinterpretq_u32_f32(a), vdupq_n_u32(0x00400000u));
+  return vbslq_f32(vceqq_f32(a, a), result, vreinterpretq_f32_u32(quiet));
+#else
+  return Maximum ? simde_mm_max_ps(a, b) : simde_mm_min_ps(a, b);
+#endif
+}
+
 inline simde__m128i PermuteBytes(simde__m128i a, simde__m128i b, simde__m128i c) {
 #if defined(SIMDE_ARM_NEON_A64V8_NATIVE)
   // Index bit 4 selects the source. Reverse the guest byte order within each source.
