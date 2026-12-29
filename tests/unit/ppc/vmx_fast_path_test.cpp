@@ -1,4 +1,4 @@
-// Standalone checks for the PowerPC vector helpers' shorter x86 paths.
+// Standalone checks for the PowerPC vector helpers.
 //
 // Built with Clang 23 per CPU level; each check compares the helper with the old path (kept here
 // as an oracle) and a scalar PowerPC reference. To join the Catch2 unit_tests target later, wrap
@@ -72,7 +72,9 @@ VRegister RandomRegister() {
 }
 
 const char* PathName() {
-#if defined(__AVX512VBMI__) && defined(__AVX512VL__)
+#if defined(SIMDE_ARM_NEON_A64V8_NATIVE)
+  return "aarch64-neon";
+#elif defined(__AVX512VBMI__) && defined(__AVX512VL__)
   return "avx512vbmi+vl";
 #elif defined(__AVX512F__) && defined(__AVX512VL__)
   return "avx512f+vl";

@@ -83,7 +83,14 @@ template <int kImm8>
 __attribute__((always_inline)) inline simde__m128 DotProductChecked(simde__m128 a, simde__m128 b) {
   const simde__m128 r = simde_mm_dp_ps(a, b, kImm8);
   [[maybe_unused]] const simde__m128i bits = simde_mm_castps_si128(r);
-#if defined(__AVX512F__) && defined(__AVX512VL__)
+#if defined(SIMDE_ARM_NEON_A64V8_NATIVE)
+  // NEON broadcasts the same sum to every selected lane. Drop the sign bit
+  // and test one copy for an all-ones exponent without touching FP state.
+  static_assert((kImm8 & 0xF) == 0xF);
+  const uint32_t lane = vgetq_lane_u32(vreinterpretq_u32_f32(r), 0);
+  if ((lane << 1) >= 0xFF000000u) [[unlikely]]
+    return DotProductNonFinite(a, b, r, kImm8);
+#elif defined(__AVX512F__) && defined(__AVX512VL__)
   const simde__m128i doubled = simde_mm_add_epi32(bits, bits);
   const simde__mmask8 nonfinite = simde_mm_cmpge_epu32_mask(
       doubled, simde_mm_set1_epi32(static_cast<int>(0xFF000000u)));
