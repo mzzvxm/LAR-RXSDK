@@ -1,7 +1,9 @@
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <format>
 #include <limits>
+#include <map>
 #include <sstream>
 #include <thread>
 
@@ -14,6 +16,7 @@
 
 #include "base/platform/host_file_sync.h"
 #include "base/settings/settings_internal.h"
+#include "base/utf8_codec.h"
 
 namespace rex {
 
@@ -140,7 +143,7 @@ std::string DescribeParseError(const std::filesystem::path& file, const toml::pa
 
 Result<toml::table> ParseExisting(const std::filesystem::path& file) {
   std::error_code ec;
-  if (!std::filesystem::exists(file, ec)) {
+  if (!std::filesystem::exists(file, ec) && !ec) {
     return toml::table();
   }
   auto bytes = platform::ReadHostFile(file);
@@ -149,7 +152,12 @@ Result<toml::table> ParseExisting(const std::filesystem::path& file) {
   }
   const std::string text(bytes->begin(), bytes->end());
   try {
-    return toml::parse(text, string::PathToUTF8(file));
+    auto table = toml::parse(text, string::PathToUTF8(file));
+    auto snapshot = text;
+    const auto recovery = GetSettingsRegistry().RecoverConfig(file, snapshot);
+    if (recovery.line && recovery.copy.empty())
+      return Err<toml::table>(ErrorCategory::kConfig, "cannot back up settings before save");
+    return table;
   } catch (const toml::parse_error& error) {
     return Err<toml::table>(ErrorCategory::kConfig, DescribeParseError(file, error));
   }
@@ -200,7 +208,192 @@ void CollectLeaves(const toml::table& table, const std::string& prefix,
   }
 }
 
+// The sequence number orders copies even on filesystems with coarse timestamps.
+// Serialize the scan and the durable write across concurrent starts.
+std::filesystem::path KeepCopy(const std::filesystem::path& file, std::string_view bytes) {
+  namespace fs = std::filesystem;
+  auto lock_path = file;
+  auto lock = LockConfigFile(lock_path += ".unreadable");
+  if (!lock)
+    return {};
+  const auto prefix = string::PathToUTF8(file.filename()) + ".unreadable-";
+  std::map<u64, fs::path> copies;
+  std::error_code ec;
+  const auto dir = file.has_parent_path() ? file.parent_path() : fs::path(".");
+  for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+    auto name = string::PathToUTF8(it->path().filename());
+    u64 n;
+    if (name.starts_with(prefix) && ParseNumber(name.substr(prefix.size()), n) && n &&
+        name == prefix + std::to_string(n)) {
+      if (!fs::is_regular_file(it->symlink_status(ec)))
+        return {};
+      copies.emplace(n, it->path());
+    }
+  }
+  if (ec)
+    return {};
+  for (const auto& [n, path] : copies) {
+    const auto size = fs::file_size(path, ec);
+    if (ec)
+      return {};
+    if (size != bytes.size())
+      continue;
+    auto old = platform::ReadHostFile(path);
+    if (!old)
+      return {};
+    if (std::string(old->begin(), old->end()) == bytes)
+      return path;
+  }
+  const u64 next = copies.empty() ? 1 : copies.rbegin()->first + 1;
+  auto path = file;
+  path += ".unreadable-" + std::to_string(next);
+  if (!next || !platform::detail::WriteHostFileToDisk(path, bytes))
+    return {};
+  while (copies.size() >= 5) {
+    if (!fs::remove(copies.begin()->second, ec)) {
+      fs::remove(path, ec);
+      return {};
+    }
+    copies.erase(copies.begin());
+  }
+  return path;
+}
+
 }  // namespace
+
+ConfigRecovery SettingsRegistry::RecoverConfig(const std::filesystem::path& file,
+                                               std::string& text) const {
+  ConfigRecovery report;
+  const std::string original = text;
+  const auto note = [&](size_t line, std::string why) {
+    if (!report.line || line < report.line)
+      report.line = line;
+    report.details += std::format("line {} skipped: {}. ", line, why);
+  };
+  // Keep line numbers stable for subsequent errors and for the title's own parser.
+  std::vector<size_t> starts{0};
+  for (size_t i = 0; i < text.size(); ++i)
+    if (text[i] == '\n' && i + 1 < text.size())
+      starts.push_back(i + 1);
+  const auto line_at = [&](size_t i) {
+    auto line = std::string_view(text).substr(starts[i], text.find('\n', starts[i]) - starts[i]);
+    if (line.starts_with("\xef\xbb\xbf"))
+      line.remove_prefix(3);
+    return line.substr(std::min(line.size(), line.find_first_not_of(" \t\r")));
+  };
+  const auto blank = [&](size_t i) {
+    const auto end = i + 1 < starts.size() ? starts[i + 1] : text.size();
+    for (size_t j = starts[i]; j < end; ++j)
+      if (text[j] != '\n' && !(text[j] == '\r' && j + 1 < end && text[j + 1] == '\n'))
+        text[j] = ' ';
+  };
+  // The UTF-8 reader can report the previous code point for a bad byte.
+  // Replace the bad line with a syntax error at its own position instead.
+  for (size_t i = 0; i < starts.size(); ++i) {
+    auto line = line_at(i);
+    const char* p = line.data();
+    const char* end = p + line.size();
+    while (p < end) {
+      if (!*p || string::IsInvalidByte(string::DecodeUTF8(p, end))) {
+        const bool header = line.starts_with('[');
+        blank(i);
+        text[starts[i]] = header ? '[' : '!';
+        note(i + 1, "invalid UTF-8 or NUL");
+        break;
+      }
+    }
+  }
+  if (starts.size() == 1 && line_at(0).empty())
+    note(1, "empty settings file");
+  for (unsigned attempt = 0;; ++attempt) {
+    try {
+      auto root = toml::parse(text);
+      bool reformat = false;
+      std::lock_guard lock(state_->mutex);
+      const auto inspect = [&](auto&& self, toml::table& table, std::string prefix) -> void {
+        std::vector<std::string> rejected;
+        for (auto&& [key, node] : table) {
+          auto name = prefix + std::string(key.str());
+          auto setting = state_->settings.find(name);
+          if (setting == state_->settings.end()) {
+            auto alias = state_->aliases.find(name);
+            if (alias != state_->aliases.end())
+              setting = state_->settings.find(alias->second);
+          }
+          if (setting == state_->settings.end()) {
+            if (auto* child = node.as_table())
+              self(self, *child, name + ".");
+            continue;
+          }
+          const auto type = setting->second->GetType();
+          // Older files quote numbers and switches. Keep accepted spellings, including
+          // unsigned values too large for a TOML integer.
+          const bool valid =
+              node.is_string()    ? type == SettingType::kString ||
+                                        bool(setting->second->Check(node.as_string()->get()))
+              : node.is_boolean() ? type == SettingType::kBool
+              : node.is_integer() ? type != SettingType::kBool && type != SettingType::kString &&
+                                        type != SettingType::kPath
+                                  : node.is_floating_point() && type == SettingType::kF64;
+          if (!valid) {
+            note(node.source().begin.line,
+                 name + (node.is_date() || node.is_time() || node.is_date_time()
+                             ? " is a date or time"
+                             : " has the wrong value type"));
+            // A bad field inside an inline table shares a line with valid
+            // siblings. Only in this case regenerate the in-memory TOML.
+            rejected.emplace_back(key.str());
+            if (node.is_table() || table.is_inline()) {
+              reformat = true;
+            } else {
+              for (size_t i = node.source().begin.line; i <= node.source().end.line; ++i)
+                blank(i - 1);
+            }
+          }
+        }
+        for (const auto& key : rejected)
+          table.erase(key);
+      };
+      inspect(inspect, root, {});
+      if (reformat) {
+        std::ostringstream cleaned;
+        cleaned << root;
+        text = cleaned.str();
+      }
+      break;
+    } catch (const toml::parse_error& error) {
+      report.syntax_error = true;
+      size_t i = std::clamp<size_t>(error.source().begin.line, 1, starts.size()) - 1;
+      // A cut-off array may first fail on the next perfectly good key. Walk
+      // back to a complete prefix, charging those parses to the same limit.
+      while (i && attempt < 32) {
+        try {
+          ++attempt;
+          (void)toml::parse(std::string_view(text).substr(0, starts[i]));
+          break;
+        } catch (const toml::parse_error&) {
+          --i;
+        }
+      }
+      while (i && line_at(i).empty())
+        --i;
+      note(i + 1, DescribeParseError(file, error));
+      if (attempt >= 32 || line_at(i).empty()) {
+        report.details += "Recovery stopped. ";
+        text.clear();
+        break;
+      }
+      const bool header = line_at(i).starts_with('[');
+      blank(i++);
+      if (header)
+        while (i < starts.size() && !line_at(i).starts_with('['))
+          blank(i++);
+    }
+  }
+  if (report.line)
+    report.copy = KeepCopy(file, original);
+  return report;
+}
 
 Result<void> SettingsRegistry::Save(const std::filesystem::path& file) const {
   auto lock = LockConfigFile(file);
@@ -246,9 +439,22 @@ Result<void> SettingsRegistry::Save(const std::filesystem::path& file) const {
 
 Result<void> SettingsRegistry::Load(const std::filesystem::path& file, SettingLayer layer) {
   toml::table parsed;
+  std::string parse_failure;
   try {
-    // toml++ reads a narrow file name as UTF-8 (it widens it on Windows).
-    parsed = toml::parse_file(string::PathToUTF8(file));
+    auto bytes = platform::ReadHostFile(file);
+    if (!bytes)
+      return std::unexpected(bytes.error());
+    std::string text(bytes->begin(), bytes->end());
+    auto recovery = RecoverConfig(file, text);
+    parsed = toml::parse(text);
+    if (recovery.line) {
+      auto message = string::PathToUTF8(file) + ": " + recovery.details +
+                     (recovery.copy.empty() ? "Could not keep a copy."
+                                            : "Copy kept at " + string::PathToUTF8(recovery.copy));
+      state_->AddNotice(message);
+      if (recovery.syntax_error)
+        parse_failure = std::move(message);
+    }
   } catch (const toml::parse_error& error) {
     return Err(ErrorCategory::kConfig, DescribeParseError(file, error));
   }
@@ -258,6 +464,8 @@ Result<void> SettingsRegistry::Load(const std::filesystem::path& file, SettingLa
   for (std::string& notice : notices) {
     state_->AddNotice(std::move(notice));
   }
+  if (leaves.empty() && !parse_failure.empty())
+    return Err(ErrorCategory::kConfig, parse_failure);
   const SettingsBatch batch;
   const auto resolve_alias = [this](const std::string& name) {
     std::lock_guard lock(state_->mutex);

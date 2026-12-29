@@ -28,6 +28,13 @@ namespace rex {
 
 class ProcessSettingsControl;
 
+struct ConfigRecovery {
+  size_t line = 0;  // First skipped line, or zero for an intact file.
+  bool syntax_error = false;
+  std::filesystem::path copy;
+  std::string details;
+};
+
 /** A name with a value from a source and no registered setting. */
 struct UnknownSetting {
   std::string name;   /**< The full name the source used, after the alias table. */
@@ -178,6 +185,10 @@ class REX_API SettingsRegistry final : public ISettingsRegistry {
 
   [[nodiscard]] Result<void> Load(const std::filesystem::path& file,
                                   SettingLayer layer = SettingLayer::kRuntime) override;
+
+  /** Recover a snapshot in memory. If a line was skipped and copy is empty, leave the file alone. */
+  [[nodiscard]] ConfigRecovery RecoverConfig(const std::filesystem::path& file,
+                                             std::string& text) const;
 
  private:
   friend REX_API SettingsRegistry& GetSettingsRegistry();

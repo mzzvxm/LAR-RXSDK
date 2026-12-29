@@ -965,7 +965,7 @@ REX_TEST_CASE_METHOD(Fixture, "a malformed config lets the app start and survive
                      "[app][app][config]") {
   rex::test::TempFolder folder("rex_app_broken_");
   const auto file = folder.path / "broken.toml";
-  // The first table is fine, the second header is cut off: nothing of the file is used.
+  // The cut-off header must not extend the clock table.
   const std::string broken = "[clock]\nno_scaling = true\n[feedlayers\ndepth = 2\n";
   std::ofstream(file, std::ios::binary) << broken;
   rex::log::LogCaptureSink sink;
@@ -973,7 +973,8 @@ REX_TEST_CASE_METHOD(Fixture, "a malformed config lets the app start and survive
 
   ActionApp app;
   REQUIRE(app.Init(Args({"--config_file=" + file.string()})));
-  CHECK(app.config_value_at_init == "false");
+  CHECK(app.config_value_at_init == "true");
+  CHECK(ReadAll(folder.path / "broken.toml.unreadable-1") == broken);
   CHECK_FALSE(REX_SETTINGS().Save(file));
   app.Shutdown();
   sink_guard.Reset();
@@ -983,7 +984,7 @@ REX_TEST_CASE_METHOD(Fixture, "a malformed config lets the app start and survive
   sink.CopySince(0, entries);
   CHECK(std::ranges::any_of(entries, [](const rex::log::CapturedMessage& entry) {
     return entry.level == rex::log::Level::kWarn && entry.text.contains("broken.toml") &&
-           entry.text.contains("the config file is ignored");
+           entry.text.contains("line 3 skipped");
   }));
 }
 

@@ -2204,6 +2204,64 @@ REX_TEST_CASE("settings: load applies the keys of a file as one batch", "[base][
   });
 }
 
+REX_TEST_CASE("settings: recover the readable lines and guard the original", "[base][settings]") {
+  rex::test::TempFolder temp("rex_recovery_");
+  const auto file = temp.path / "config.toml";
+  RunInInit([&] {
+    AudioOwner audio;
+    auto& registry = REX_SETTINGS();
+    REQUIRE(registry.Register(audio));
+    const std::string broken = "\xef\xbb\xbf[audio]\r\ncount = 7\r\ncount = 2\r\n"
+                               "gain = 'bad'\r\nflag = true\r\n[bad\r\nmode = 'slow'\r\n"
+                               "[other]\r\nok = true\r\ncut = \"";
+    WriteText(file, broken);
+    REQUIRE(registry.Load(file));
+    CHECK(audio.count.Get() == 7);
+    CHECK(audio.flag.Get());
+    CHECK(audio.gain.Get() == 1.0);
+    CHECK(audio.mode.Get() == "fast");
+    auto text = broken;
+    const auto report = registry.RecoverConfig(file, text);
+    CHECK(report.line == 3);
+    CHECK(report.copy.filename() == "config.toml.unreadable-1");
+    CHECK(text.contains("ok = true"));
+    CHECK_FALSE(text.contains("slow"));
+    CHECK_FALSE(text.contains("bad"));
+    for (int i = 0; i < 6; ++i) {
+      text = "bad " + std::to_string(i);
+      CHECK_FALSE(registry.RecoverConfig(file, text).copy.empty());
+    }
+    CHECK_FALSE(std::filesystem::exists(temp.path / "config.toml.unreadable-2"));
+    CHECK(std::filesystem::exists(temp.path / "config.toml.unreadable-3"));
+    CHECK(std::filesystem::exists(temp.path / "config.toml.unreadable-7"));
+    text.clear();
+    CHECK(registry.RecoverConfig(file, text).line == 1);
+    text = "a = 2\n\xff\nb = 4\n";
+    CHECK(registry.RecoverConfig(file, text).line == 2);
+    CHECK(text.contains("a = 2"));
+    CHECK(text.contains("b = 4"));
+    text.clear();
+    for (int i = 0; i < 40; ++i) text += "!\n";
+    CHECK(registry.RecoverConfig(file, text).details.contains("stopped"));
+    text = "a = 2\ncut = [1,\nb = 4\n";
+    CHECK(registry.RecoverConfig(file, text).line == 2);
+    CHECK(text.contains("b = 4"));
+    std::filesystem::create_directory(temp.path / "config.toml.unreadable-12");
+    text = "bad line";
+    CHECK(registry.RecoverConfig(file, text).copy.empty());
+    std::filesystem::remove(temp.path / "config.toml.unreadable-12");
+    text = "audio = { flag = 1, count = 8 }\n";
+    CHECK(registry.RecoverConfig(file, text).line == 1);
+    CHECK_FALSE(text.contains("flag"));
+    CHECK(text.contains("count"));
+    text = "a = 1\n";
+    text.push_back('\0');
+    text += "\nb = 3";
+    CHECK(registry.RecoverConfig(file, text).line == 2);
+    CHECK(text.contains("b = 3"));
+  });
+}
+
 REX_TEST_CASE("settings: a config parse error names the line and the column", "[base][settings]") {
   rex::test::TempFolder temp("rex_settings_load_error_");
   const auto file = temp.path / "config.toml";
