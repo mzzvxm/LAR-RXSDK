@@ -17,6 +17,7 @@
 #include <atomic>
 #include <bit>
 #include <cmath>
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -31,6 +32,21 @@
 #endif
 
 namespace rex::ppc {
+
+// fctiw uses the current guest rounding mode. SIMDe's portable cvtsd
+// rounds halfway cases away from zero and excludes INT_MAX after rounding.
+inline i64 ConvertToWord(f64 value) noexcept {
+  if (std::isnan(value)) return INT_MIN;
+#if defined(SIMDE_ARM_NEON_A64V8_NATIVE)
+  const f64 rounded = std::nearbyint(value);
+  if (rounded <= INT_MIN) return INT_MIN;
+  if (rounded >= INT_MAX) return INT_MAX;
+  return static_cast<i32>(rounded);
+#else
+  if (value >= INT_MAX) return INT_MAX;
+  return simde_mm_cvtsd_si32(simde_mm_load_sd(&value));
+#endif
+}
 
 #if defined(__x86_64__) || defined(_M_X64)
 

@@ -138,14 +138,20 @@ bool Build<PPC_INST_VNMSUBFP>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_VMAXFP>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(true);
-  ctx.EmitVecFPBinary("max");
+  ctx.Println("\tsimde_mm_store_ps({}.f32, rex::ppc::simd::Extremum<true>("
+              "simde_mm_load_ps({}.f32), simde_mm_load_ps({}.f32)));",
+              ctx.V(ctx.insn.operands[0]), ctx.V(ctx.insn.operands[1]),
+              ctx.V(ctx.insn.operands[2]));
   return true;
 }
 
 template <>
 bool Build<PPC_INST_VMINFP>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(true);
-  ctx.EmitVecFPBinary("min");
+  ctx.Println("\tsimde_mm_store_ps({}.f32, rex::ppc::simd::Extremum<false>("
+              "simde_mm_load_ps({}.f32), simde_mm_load_ps({}.f32)));",
+              ctx.V(ctx.insn.operands[0]), ctx.V(ctx.insn.operands[1]),
+              ctx.V(ctx.insn.operands[2]));
   return true;
 }
 
