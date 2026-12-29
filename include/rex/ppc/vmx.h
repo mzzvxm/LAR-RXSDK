@@ -193,6 +193,17 @@ inline simde__m128 Convert<f32, u32>(simde__m128i src1, [[maybe_unused]] u32 hos
 #endif
 }
 
+// The lvlx and lvrx tables contain only 0..15 and 0xff. TBL zeroes the
+// latter directly, so these masks need no PSHUFB index normalization.
+inline simde__m128i ShuffleLoadBytes(simde__m128i data, simde__m128i mask) {
+#if defined(SIMDE_ARM_NEON_A64V8_NATIVE)
+  return vreinterpretq_s64_u8(
+      vqtbl1q_u8(vreinterpretq_u8_s64(data), vreinterpretq_u8_s64(mask)));
+#else
+  return simde_mm_shuffle_epi8(data, mask);
+#endif
+}
+
 inline simde__m128i PermuteBytes(simde__m128i a, simde__m128i b, simde__m128i c) {
 #if defined(SIMDE_ARM_NEON_A64V8_NATIVE)
   // Index bit 4 selects the source. Reverse the guest byte order within each source.

@@ -94,6 +94,20 @@ simde__m128i LegacyPermuteBytes(simde__m128i a, simde__m128i b, simde__m128i c) 
                               simde_mm_slli_epi32(c, 3));
 }
 
+void TestLoadMasks() {
+  for (int i = 0; i < 1000; ++i) {
+    const auto value = i == 0 ? simde_mm_set1_epi8(-1) : Load(RandomRegister().u8);
+    for (const auto* table : {kVectorMaskL, kVectorMaskR}) {
+      for (int offset = 0; offset < 16; ++offset) {
+        const auto mask = Load(table + 16 * offset);
+        const auto got = ShuffleLoadBytes(value, mask);
+        const auto want = simde_mm_shuffle_epi8(value, mask);
+        Check(std::memcmp(&got, &want, 16) == 0, "lvlx/lvrx", "legacy oracle", offset);
+      }
+    }
+  }
+}
+
 void TestCompareMask() {
   auto check = [](const VRegister& v, int imm, int index) {
     const auto mask = simde_mm_castsi128_ps(Load(v.u8));
@@ -1639,6 +1653,7 @@ void TestSaturatingPacks() {
 
 int main() {
   std::printf("target path: %s\n", PathName());
+  TestLoadMasks();
   TestCompareMask();
   TestPermuteBytes();
   TestRotateLeftWords();
