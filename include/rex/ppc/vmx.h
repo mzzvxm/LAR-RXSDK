@@ -257,7 +257,10 @@ VectorOf<To> ConvertSaturate(VectorOf<From> src);
 /** Converts floats to signed fixed point words with saturation (vctsxs). */
 template <>
 inline simde__m128i ConvertSaturate<i32, f32>(simde__m128 src1) {
-#if defined(__SSE4_1__)
+#if defined(SIMDE_ARM_NEON_A64V8_NATIVE)
+  // FCVTZS saturates on overflow and maps NaNs to zero. VSCR.SAT is tracked separately.
+  return vreinterpretq_s64_s32(vcvtq_s32_f32(src1));
+#elif defined(__SSE4_1__)
   const simde__m128 nan_mask = simde_mm_cmpunord_ps(src1, src1);
   const simde__m128i truncated = simde_mm_cvttps_epi32(src1);
   const simde__m128 overflow = simde_mm_cmpge_ps(src1, simde_mm_set1_ps(2147483648.0f));
@@ -287,7 +290,9 @@ inline simde__m128i ConvertSaturate<i32, f32>(simde__m128 src1) {
  */
 template <>
 inline simde__m128i ConvertSaturate<u32, f32>(simde__m128 src1) {
-#if defined(__AVX512F__) && defined(__AVX512VL__)
+#if defined(SIMDE_ARM_NEON_A64V8_NATIVE)
+  return vreinterpretq_s64_u32(vcvtq_u32_f32(src1));
+#elif defined(__AVX512F__) && defined(__AVX512VL__)
   const simde__m128 nonnegative = simde_mm_max_ps(src1, simde_mm_setzero_ps());
   return _mm_cvttps_epu32(nonnegative);
 #elif defined(__SSE4_1__)
