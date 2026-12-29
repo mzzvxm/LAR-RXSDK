@@ -581,7 +581,7 @@ REX_TEST_CASE("settings: a refused value in the config file is skipped and the r
   CHECK(std::ranges::any_of(lines, [](const rex::log::CapturedMessage& line) {
     return line.level == rex::log::Level::kWarn && line.text.contains("refused.toml") &&
            line.text.contains("audio.samples: '3' is not an accepted value") &&
-           line.text.ends_with(", so it is ignored");
+           line.text.contains("line 2 skipped");
   }));
 }
 
@@ -2204,6 +2204,38 @@ REX_TEST_CASE("settings: load applies the keys of a file as one batch", "[base][
   });
 }
 
+REX_TEST_CASE("settings: recovery accepts the loader's scalar spellings", "[base][settings]") {
+  class Display final : public rex::SettingOwner {
+   public:
+    Display() : SettingOwner("display") {}
+    REX_SETTING(bool, vsync, false, "Sync");
+    REX_SETTING(bool, fullscreen, true, "Full screen");
+    REX_SETTING(std::string, msaa, "off", "Samples", rex::Allowed("off", "2"));
+    REX_SETTING(std::string, user_name, "", "Name");
+    REX_SETTING(std::filesystem::path, root, "", "Root");
+    REX_SETTING(rex::i32, fps_limit, 30, "Limit");
+  };
+  rex::test::TempFolder temp("rex_scalar_");
+  const auto file = temp.path / "config.toml";
+  RunInInit([&] {
+    Display display;
+    auto& registry = REX_SETTINGS();
+    REQUIRE(registry.Register(display));
+    std::string text = "[display]\nvsync = 1\nfullscreen = 0\nmsaa = 2\nuser_name = 2008\n"
+                       "root = 123\nfps_limit = 60.0\n";
+    WriteText(file, text);
+    CHECK(registry.RecoverConfig(file, text).line == 0);
+    REQUIRE(registry.Load(file));
+    CHECK(display.vsync.Get());
+    CHECK_FALSE(display.fullscreen.Get());
+    CHECK(display.msaa.Get() == "2");
+    CHECK(display.user_name.Get() == "2008");
+    CHECK(display.root.GetText() == "123");
+    CHECK(display.fps_limit.Get() == 60);
+    CHECK_FALSE(std::filesystem::exists(temp.path / "config.toml.unreadable-1"));
+  });
+}
+
 REX_TEST_CASE("settings: recover the readable lines and guard the original", "[base][settings]") {
   rex::test::TempFolder temp("rex_recovery_");
   const auto file = temp.path / "config.toml";
@@ -2250,7 +2282,7 @@ REX_TEST_CASE("settings: recover the readable lines and guard the original", "[b
     text = "bad line";
     CHECK(registry.RecoverConfig(file, text).copy.empty());
     std::filesystem::remove(temp.path / "config.toml.unreadable-12");
-    text = "audio = { flag = 1, count = 8 }\n";
+    text = "audio = { flag = 2, count = 8 }\n";
     CHECK(registry.RecoverConfig(file, text).line == 1);
     CHECK_FALSE(text.contains("flag"));
     CHECK(text.contains("count"));

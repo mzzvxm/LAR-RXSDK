@@ -4,6 +4,7 @@
 #include <format>
 #include <limits>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <thread>
 
@@ -181,6 +182,19 @@ Result<platform::InstanceLock> LockConfigFile(const std::filesystem::path& file)
   }
 }
 
+// Recovery must judge the same text that Load passes to SetText.
+std::optional<std::string> ScalarText(const toml::node& node) {
+  if (auto* b = node.as_boolean())
+    return b->get() ? "true" : "false";
+  if (auto* i = node.as_integer())
+    return std::to_string(i->get());
+  if (auto* f = node.as_floating_point())
+    return detail::RenderSetting(f->get());
+  if (auto* s = node.as_string())
+    return s->get();
+  return std::nullopt;
+}
+
 void CollectLeaves(const toml::table& table, const std::string& prefix,
                    const std::filesystem::path& file,
                    std::vector<std::pair<std::string, std::string>>& out,
@@ -196,14 +210,8 @@ void CollectLeaves(const toml::table& table, const std::string& prefix,
     } else if (node.is_date() || node.is_time() || node.is_date_time()) {
       notices.push_back(std::format("{}: key '{}' is a date or time, so it is ignored",
                                     string::PathToUTF8(file), name));
-    } else if (auto* b = node.as_boolean()) {
-      out.emplace_back(name, b->get() ? "true" : "false");
-    } else if (auto* i = node.as_integer()) {
-      out.emplace_back(name, std::to_string(i->get()));
-    } else if (auto* f = node.as_floating_point()) {
-      out.emplace_back(name, detail::RenderSetting(f->get()));
-    } else if (auto* s = node.as_string()) {
-      out.emplace_back(name, s->get());
+    } else if (auto text = ScalarText(node)) {
+      out.emplace_back(name, std::move(*text));
     }
   }
 }
@@ -326,29 +334,29 @@ ConfigRecovery SettingsRegistry::RecoverConfig(const std::filesystem::path& file
             continue;
           }
           const auto type = setting->second->GetType();
-          // Older files quote numbers and switches. Keep accepted spellings, including
-          // unsigned values too large for a TOML integer.
-          const bool valid =
-              node.is_string()    ? type == SettingType::kString ||
-                                        bool(setting->second->Check(node.as_string()->get()))
-              : node.is_boolean() ? type == SettingType::kBool
-              : node.is_integer() ? type != SettingType::kBool && type != SettingType::kString &&
-                                        type != SettingType::kPath
-                                  : node.is_floating_point() && type == SettingType::kF64;
-          if (!valid) {
+          // Titles may translate legacy words before applying string settings.
+          const auto scalar = ScalarText(node);
+          if (scalar) {
+            if (type == SettingType::kString || type == SettingType::kPath)
+              continue;
+            const auto checked = setting->second->Check(*scalar);
+            if (checked)
+              continue;
+            note(node.source().begin.line, checked.error().GetDescription());
+          } else {
             note(node.source().begin.line,
                  name + (node.is_date() || node.is_time() || node.is_date_time()
                              ? " is a date or time"
                              : " has the wrong value type"));
-            // A bad field inside an inline table shares a line with valid
-            // siblings. Only in this case regenerate the in-memory TOML.
-            rejected.emplace_back(key.str());
-            if (node.is_table() || table.is_inline()) {
-              reformat = true;
-            } else {
-              for (size_t i = node.source().begin.line; i <= node.source().end.line; ++i)
-                blank(i - 1);
-            }
+          }
+          // A bad field inside an inline table shares a line with valid
+          // siblings. Only in this case regenerate the in-memory TOML.
+          rejected.emplace_back(key.str());
+          if (node.is_table() || table.is_inline()) {
+            reformat = true;
+          } else {
+            for (size_t i = node.source().begin.line; i <= node.source().end.line; ++i)
+              blank(i - 1);
           }
         }
         for (const auto& key : rejected)
