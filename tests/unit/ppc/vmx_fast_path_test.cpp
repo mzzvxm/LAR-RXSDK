@@ -94,6 +94,24 @@ simde__m128i LegacyPermuteBytes(simde__m128i a, simde__m128i b, simde__m128i c) 
                               simde_mm_slli_epi32(c, 3));
 }
 
+void TestCompareMask() {
+  auto check = [](const VRegister& v, int imm, int index) {
+    const auto mask = simde_mm_castsi128_ps(Load(v.u8));
+    const int bits = simde_mm_movemask_ps(mask);
+    CRRegister cr{};
+    cr.gt = cr.so = 1;
+    cr.SetFromMask(mask, imm);
+    Check(cr.lt == (bits == imm) && cr.eq == (bits == 0) && !cr.gt && !cr.so,
+          "CR6", "sign mask", index);
+  };
+  for (int bits = 0; bits < 16; ++bits) {
+    VRegister v{};
+    for (int i = 0; i < 4; ++i) v.u32[i] = (bits & (1 << i)) ? 0x80000000u : 0x7fffffffu;
+    for (int imm = 0; imm < 16; ++imm) check(v, imm, bits);
+  }
+  for (int i = 0; i < 5000; ++i) check(RandomRegister(), 15, i);
+}
+
 void TestPermuteBytes() {
   auto make = [](std::initializer_list<int> values) {
     VRegister r{};
@@ -1621,6 +1639,7 @@ void TestSaturatingPacks() {
 
 int main() {
   std::printf("target path: %s\n", PathName());
+  TestCompareMask();
   TestPermuteBytes();
   TestRotateLeftWords();
   TestShiftRightByteLanes();

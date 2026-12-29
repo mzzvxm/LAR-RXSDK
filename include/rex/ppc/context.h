@@ -193,6 +193,17 @@ struct CRRegister {
    * @param imm The sign mask that sets lt.
    */
   void SetFromMask(simde__m128 mask, int imm) noexcept {
+#if defined(SIMDE_ARM_NEON_A64V8_NATIVE)
+    if (imm == 0xF) {
+      // The largest signed lane is negative only when every sign bit is set.
+      const auto lanes = vreinterpretq_s32_f32(mask);
+      lt = vmaxvq_s32(lanes) < 0;
+      gt = 0;
+      eq = vminvq_s32(lanes) >= 0;
+      so = 0;
+      return;
+    }
+#endif
     int m = simde_mm_movemask_ps(mask);
     lt = m == imm;
     gt = 0;
