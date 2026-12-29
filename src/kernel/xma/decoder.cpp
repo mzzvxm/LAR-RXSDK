@@ -10,6 +10,10 @@
  */
 
 #include <bit>
+#if defined(__ANDROID__)
+#include <cstdlib>
+#include <string_view>
+#endif
 
 #include "kernel/xma/context.h"
 #include "kernel/xma/decoder.h"
@@ -264,6 +268,14 @@ void XMADecoder::WriteRegister(u32 addr, u32 value) {
         context.Work();
       }
     }
+#if defined(__ANDROID__)
+    // Compare the extra worker scan against inline decoding on the same device.
+    static const bool scan = [] {
+      const char* value = std::getenv("REX_XMA_SCAN_AFTER_KICK");
+      return value && std::string_view(value) == "1";
+    }();
+    if (scan) work_event_->Set();
+#endif
     // Every kicked context has had its inline attempt. A concurrent kick makes
     // its own attempt, and WaitIdle synchronizes on the context mutex. Waking
     // the worker here would just scan all 320 contexts again.
