@@ -33,7 +33,9 @@ project(
   LANGUAGES ${REXGLUE_LANGUAGES}
   DESCRIPTION "Xbox 360 Recompilation SDK"
 )
-if(ANDROID AND CMAKE_SYSTEM_VERSION VERSION_LESS 29)
+# The NDK legacy toolchain sets CMAKE_SYSTEM_VERSION to 1.
+if(ANDROID AND ((DEFINED ANDROID_PLATFORM_LEVEL AND ANDROID_PLATFORM_LEVEL LESS 29)
+    OR (NOT DEFINED ANDROID_PLATFORM_LEVEL AND CMAKE_SYSTEM_VERSION VERSION_LESS 29)))
     message(FATAL_ERROR "Native thread-local storage requires ANDROID_PLATFORM=android-29 or higher")
 endif()
 # Floor only. Bump MAJOR.MINOR for API changes. Patch is derived from git tags
