@@ -194,7 +194,12 @@ inline simde__m128 Convert<f32, u32>(simde__m128i src1, [[maybe_unused]] u32 hos
 }
 
 inline simde__m128i PermuteBytes(simde__m128i a, simde__m128i b, simde__m128i c) {
-#if defined(__AVX512VBMI__) && defined(__AVX512VL__)
+#if defined(SIMDE_ARM_NEON_A64V8_NATIVE)
+  // Index bit 4 selects the source. Reverse the guest byte order within each source.
+  const uint8x16x2_t table = {{vreinterpretq_u8_s64(a), vreinterpretq_u8_s64(b)}};
+  const auto index = vandq_u8(vreinterpretq_u8_s64(c), vdupq_n_u8(31));
+  return vreinterpretq_s64_u8(vqtbl2q_u8(table, veorq_u8(index, vdupq_n_u8(15))));
+#elif defined(__AVX512VBMI__) && defined(__AVX512VL__)
   return simde_mm_permutex2var_epi8(a, simde_mm_xor_si128(c, simde_mm_set1_epi8(15)), b);
 #else
   simde__m128i d = simde_mm_set1_epi8(0xF);
