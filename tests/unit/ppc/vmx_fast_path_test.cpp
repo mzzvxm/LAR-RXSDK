@@ -108,6 +108,22 @@ void TestLoadMasks() {
   }
 }
 
+void TestConvertWord() {
+  const auto saved = FPSCRPlatform::GetCSR();
+  const int expected[][4] = {{2, 2, 3, 2}, {-2, -2, -2, -3}, {INT_MAX, INT_MAX - 1,
+                             INT_MAX, INT_MAX - 1}, {0, 0, 1, 0}};
+  volatile double inputs[] = {2.5, -2.5, 2147483646.75, 0.25};
+  for (int mode = 0; mode < 4; ++mode) {
+    FPSCRPlatform::SetCSR((saved & ~FPSCRPlatform::kRoundMaskVal) |
+                          FPSCRPlatform::kGuestToHost[mode]);
+    for (int i = 0; i < 4; ++i)
+      Check(ConvertToWord(inputs[i]) == expected[i][mode], "fctiw", "rounding", mode);
+  }
+  FPSCRPlatform::SetCSR(saved);
+  Check(ConvertToWord(NAN) == INT_MIN && ConvertToWord(-INFINITY) == INT_MIN &&
+            ConvertToWord(INFINITY) == INT_MAX, "fctiw", "special values", 0);
+}
+
 void TestCompareMask() {
   auto check = [](const VRegister& v, int imm, int index) {
     const auto mask = simde_mm_castsi128_ps(Load(v.u8));
@@ -1654,6 +1670,7 @@ void TestSaturatingPacks() {
 int main() {
   std::printf("target path: %s\n", PathName());
   TestLoadMasks();
+  TestConvertWord();
   TestCompareMask();
   TestPermuteBytes();
   TestRotateLeftWords();
