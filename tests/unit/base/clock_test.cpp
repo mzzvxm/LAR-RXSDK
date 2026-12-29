@@ -274,3 +274,9 @@ REX_TEST_CASE("guest clock cost", "[base][clock][benchmark]") {
   WARN("8 thread QueryGuestTickCount rounds ran together for " << tick_eight->GetOverlap() * 100.0
                                                                << " percent of the round");
 }
+
+#if defined(__linux__)
+REX_TEST_CASE("The monotonic clock reports nanosecond units", "[clock]") {
+  CHECK(rex::Clock::GetHostTickFrequency() == 1000000000ull);
+}
+#endif

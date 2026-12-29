@@ -19,13 +19,8 @@ u64 Clock::GetHostTickFrequency() noexcept {
   return static_cast<u64>((1000000000ull * static_cast<u64>(info.denom)) /
                           static_cast<u64>(info.numer));
 #else
-  timespec res;
-  int error = clock_getres(CLOCK_MONOTONIC, &res);
-  REX_ASSERT(error == 0);
-  // Sub second resolution is required.
-  REX_ASSERT(res.tv_sec == 0);
-
-  return 1000000000ull / res.tv_nsec;
+  // GetHostTickCount returns nanoseconds even if the clock advances in larger steps.
+  return 1000000000ull;
 #endif
 }
 
