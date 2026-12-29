@@ -120,6 +120,26 @@ void TestExtrema() {
   const auto want_lo = MakeRegister(0x80000000u, 0x80000000u, 0x7fc12345u, 0xffc12345u);
   Check(std::memcmp(&hi, &want_hi, 16) == 0, "vmaxfp", "zero and NaN", 0);
   Check(std::memcmp(&lo, &want_lo, 16) == 0, "vminfp", "zero and NaN", 0);
+
+  // Read at run time so the optimizer cannot fold comparisons before the
+  // flush mode changes. The signs of flushed subnormals survive.
+  const auto saved = FPSCRPlatform::GetCSR();
+  volatile u32 small = 1;
+  for (int flush = 0; flush <= 1; ++flush) {
+    FPSCRPlatform::SetCSR((saved & ~FPSCRPlatform::kFlushMask) |
+                          (flush ? FPSCRPlatform::kFlushMask : 0));
+    const auto lhs = MakeRegister(small, small | 0x80000000u, 0x7f800000u, 0xff800000u);
+    const auto rhs = MakeRegister(0, 0x80000000u, 0xff800000u, 0x7f812345u);
+    const auto l = simde_mm_castsi128_ps(Load(lhs.u8));
+    const auto r = simde_mm_castsi128_ps(Load(rhs.u8));
+    const auto maximum = Extremum<true>(l, r);
+    const auto minimum = Extremum<false>(l, r);
+    const auto high = MakeRegister(flush ? 0 : 1, 0x80000000u, 0x7f800000u, 0x7fc12345u);
+    const auto low = MakeRegister(0, flush ? 0x80000000u : 0x80000001u, 0xff800000u, 0x7fc12345u);
+    Check(std::memcmp(&maximum, &high, 16) == 0, "vmaxfp", "flush mode", flush);
+    Check(std::memcmp(&minimum, &low, 16) == 0, "vminfp", "flush mode", flush);
+  }
+  FPSCRPlatform::SetCSR(saved);
 #endif
 }
 
