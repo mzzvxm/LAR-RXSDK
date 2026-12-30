@@ -35,6 +35,7 @@
 #include <rex/driver_module.h>
 
 #include "apu/mix.h"
+#include "apu/android_output.h"
 #include "apu/period_buffer.h"
 #include "pull_device.h"
 #include "temp_folder.h"
@@ -362,6 +363,25 @@ REX_TEST_CASE("long device periods are fed between pulls", "[apu]") {
     }
     audio.CloseStream(*stream);
   });
+}
+
+REX_TEST_CASE("Android output follows the route and grows one write per xrun observation", "[apu]") {
+  rex::apu::OutputTuning bt(8177);
+  CHECK(bt.step == 960);
+  CHECK(rex::apu::OutputTuning(10101).step == 960);
+  CHECK(rex::apu::OutputTuning(192).step == 192);
+  CHECK(bt.NextSize(1920, 16354, 0) == 1920);
+  CHECK(bt.NextSize(1920, 16354, 3) == 2880);
+  CHECK(bt.NextSize(2880, 16354, 3) == 2880);
+  CHECK(bt.NextSize(2880, 3000, 4) == 3000);
+  CHECK(bt.NextSize(3000, 3000, -1) == 3000);
+  CHECK(bt.LatencyMs(48000, 43200, 50000000, 70000000) == 80);
+  CHECK(bt.LatencyMs(48000, 48000, 50000000, 70000000) == -1);
+  bt.device = 4;
+  CHECK(!bt.RouteChanged(8177, 4, 0));
+  CHECK(bt.RouteChanged(192, 4, 0));
+  CHECK(bt.RouteChanged(8177, 5, 0));
+  CHECK(bt.RouteChanged(8177, 4, 1));
 }
 
 REX_TEST_CASE("a drain can consume more than one callback without stopping credits", "[apu]") {

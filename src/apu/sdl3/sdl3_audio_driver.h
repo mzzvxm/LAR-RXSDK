@@ -11,6 +11,12 @@
 
 #pragma once
 
+#ifdef __ANDROID__
+#include <aaudio/AAudio.h>
+#include <atomic>
+#include <thread>
+#endif
+
 #include <array>
 #include <vector>
 
@@ -26,6 +32,9 @@ namespace rex::apu::sdl3 {
 /** Plays through one SDL3 audio stream bound to the default playback device. */
 class SDL3AudioDriver final : public IAudioDriver {
  public:
+#ifdef __ANDROID__
+  ~SDL3AudioDriver() override { CloseDevice(); }
+#endif
   std::string_view GetName() const override;
   [[nodiscard]] Result<void> Initialize(IDriverContext& context) override;
   void Shutdown() override;
@@ -38,6 +47,13 @@ class SDL3AudioDriver final : public IAudioDriver {
   void Pull(SDL_AudioStream* stream, int additional_amount);
 
  private:
+#ifdef __ANDROID__
+  bool OpenAndroid();
+  void WriteAndroid(int burst, int size, unsigned route);
+  AAudioStream* output_ = nullptr;
+  std::atomic<bool> lost_{false};
+  std::thread writer_;
+#endif
   IDriverContext* context_ = nullptr;
   SDL_AudioStream* stream_ = nullptr;
   u32 channels_ = 0;

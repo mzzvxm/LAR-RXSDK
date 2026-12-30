@@ -10,3 +10,6 @@ set_target_properties(
 rexglue_add_version_resource(rexapu-sdl3 DESCRIPTION "ReXGlue SDL3 audio output")
 target_include_directories(rexapu-sdl3 PRIVATE ${REXGLUE_ROOT}/src)
 target_link_libraries(rexapu-sdl3 PRIVATE rexbase SDL3::SDL3)
+if(ANDROID)
+  target_link_libraries(rexapu-sdl3 PRIVATE rexapu aaudio)
+endif()

@@ -13,10 +13,30 @@
 #include <rex/logging/log_category.h>
 #include <rex/utility.h>
 
+#ifdef __ANDROID__
+#include <jni.h>
+#include "apu/android_output.h"
+#endif
+
 #include "apu/mix.h"
 #include "apu/period_buffer.h"
 
 namespace rex::apu {
+
+#ifdef __ANDROID__
+AndroidOutput& Output() {
+  static AndroidOutput output;
+  return output;
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_rexglue_AudioOutput_routeChanged(JNIEnv*, jclass) {
+  ++Output().route;
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_rexglue_AudioOutput_active(JNIEnv*, jclass, jboolean active) {
+  Output().active = active == JNI_TRUE;
+}
+#endif
 
 namespace {
 
@@ -374,8 +394,14 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
       ++s.periods;
       s.silence += silence;
       if (now - s.report >= std::chrono::minutes(1)) {
+#ifdef __ANDROID__
+        REXAPU_INFO("audio output: periods={} silence={} peak50={} cushion={} latency_ms={}",
+                    s.periods, s.silence, s.bursts.maximum, s.ring.Reserve(),
+                    Output().latency_ms.load());
+#else
         REXAPU_INFO("audio output: periods={} silence={} peak50={} cushion={}", s.periods,
                     s.silence, s.bursts.maximum, s.ring.Reserve());
+#endif
         s.bursts.maximum = 0;
         s.report = now;
         s.periods = s.silence = 0;
@@ -453,6 +479,11 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
           s.device_open = false;
           clocked = false;
           s.ring = {};
+#ifdef __ANDROID__
+          s.bursts = {};
+          s.reserve = {};
+          s.logged_period = 0;
+#endif
           s.channels = 2;
           s.reopen_wait = kReopenPeriods;
           next = Clock::now() + kPeriod;
