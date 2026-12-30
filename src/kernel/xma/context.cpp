@@ -37,6 +37,8 @@ extern "C" {
 #include "libavutil/error.h"
 }  // extern "C"
 
+#include "kernel/audio_waits.h"
+
 namespace rex::kernel {
 
 namespace {
@@ -181,6 +183,7 @@ void XMAContext::Enable() {
 }
 
 bool XMAContext::WaitIdle(bool poll) {
+  audio_waits::Span trace("XMA", GetID());
   if (poll) {
     return std::unique_lock(lock_, std::try_to_lock).owns_lock();
   }

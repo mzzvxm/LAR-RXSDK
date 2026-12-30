@@ -22,7 +22,17 @@
 #include "kernel/xma/decoder.h"
 #include "kernel/title_state.h"
 
+#include "kernel/audio_waits.h"
+#include "kernel/audio_priority.h"
+#include <rex/kernel/audio_priority.h>
+
 namespace rex::kernel {
+
+void ConfigureAudioMixer(u32 entry, u32 critical_section, bool trace) {
+  audio_waits::mixer_entry.store(entry);
+  audio_waits::mixer_lock.address.store(critical_section);
+  audio_waits::tracing.store(trace);
+}
 
 namespace {
 
@@ -67,7 +77,9 @@ Result<void> APU::Setup() {
   }
   worker_running_ = true;
   auto thread = std::make_unique<KernelThread>(runtime_, 128 * 1024, 0, [this]() {
+    audio_waits::worker = audio_waits::tracing.load();
     WorkerMain();
+    audio_waits::mixer_entry.store(0);
     return 0;
   });
   thread->SetName("Audio Worker");
@@ -86,6 +98,8 @@ void APU::WorkerMain() {
   // first failure and count the rest.
   u64 wait_failures = 0;
   while (worker_running_) {
+    using Clock = std::chrono::steady_clock;
+    const auto before = audio_waits::worker ? Clock::now() : Clock::time_point{};
     auto result = platform::WaitAny(wait_handles_.data(), wait_handles_.size(), true,
                                     std::chrono::milliseconds(500));
     if (result.first == platform::WaitResult::kFailed) {
@@ -111,6 +125,7 @@ void APU::WorkerMain() {
 
     bool pumped = false;
     if (result.first == platform::WaitResult::kSuccess) {
+      const auto acquired = audio_waits::worker ? Clock::now() : Clock::time_point{};
       const auto index = result.second;
       u32 client_callback;
       u32 client_callback_arg;
@@ -120,6 +135,11 @@ void APU::WorkerMain() {
         client_callback_arg = clients_[index].wrapped_callback_arg;
       }
       if (client_callback) {
+        if (audio_waits::worker) {
+          using Us = std::chrono::microseconds;
+          audio_waits::Callback(std::chrono::duration_cast<Us>(acquired - before).count(),
+                                std::chrono::duration_cast<Us>(Clock::now() - acquired).count());
+        }
         REX_PROFILE_SCOPE_TEXT("apu", "rex::kernel::APU->client_callback");
         u64 args[] = {client_callback_arg};
         StateOf(runtime_).GetFunctionDispatcher()->Execute(

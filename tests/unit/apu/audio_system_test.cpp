@@ -35,6 +35,7 @@
 #include <rex/driver_module.h>
 
 #include "apu/mix.h"
+#include "apu/period_buffer.h"
 #include "pull_device.h"
 #include "temp_folder.h"
 #include "ui/ui_harness.h"
@@ -234,10 +235,11 @@ Frame Constant(rex::f32 value) {
 
 class Feeder {
  public:
-  Feeder(rex::apu::IAudioSystem& audio, rex::apu::AudioStreamID stream, const Frame& frame)
-      : thread_([this, &audio, stream, frame] {
+  Feeder(rex::apu::IAudioSystem& audio, rex::apu::AudioStreamID stream, const Frame& frame,
+         rex::u32 depth = 3)
+      : thread_([this, &audio, stream, frame, depth] {
           while (!stop_) {
-            if (audio.GetStats().queued_frames < 3) {
+            if (audio.GetStats().queued_frames < depth) {
               [[maybe_unused]] auto submitted = audio.Submit(stream, frame);
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -271,6 +273,207 @@ bool Near(rex::f32 value, rex::f32 expected, rex::f32 margin) {
 }
 
 }  // namespace
+
+REX_TEST_CASE("loading cannot grow the reserve and clean playback sheds one step", "[apu]") {
+  rex::apu::AudioReserve reserve;
+  for (int i = 0; i < 40000; ++i) {
+    reserve.Observe(480, false, true);
+  }
+  CHECK(reserve.frames == 0);
+  for (int i = 0; i < 5; ++i) {
+    CHECK(reserve.Observe(480, true, true));
+    for (int j = 0; j < 200; ++j) reserve.Observe(480, true, false);
+  }
+  CHECK(reserve.frames == 4800);
+  reserve.Observe(480, true, true);
+  for (int i = 0; i < 29999; ++i) reserve.Observe(480, true, false);
+  for (int i = 0; i < 40000; ++i) reserve.Observe(480, false, false);
+  CHECK(reserve.frames == 4800);
+  CHECK(reserve.Observe(480, true, false));
+  CHECK(reserve.frames == 4096);
+  for (int i = 0; i < 120000; ++i) reserve.Observe(480, true, false);
+  CHECK(reserve.frames == 0);
+}
+
+REX_TEST_CASE("the last reserve step drains without dropping samples", "[apu]") {
+  rex::apu::PeriodBuffer buffer;
+  buffer.Configure(480, 1, 2048, 1024);
+  std::vector<float> samples(1504);
+  for (size_t i = 0; i < samples.size(); ++i) samples[i] = static_cast<float>(i);
+  buffer.Push(samples, false);
+  CHECK(buffer.ShortTarget(480, 0) == 1);
+  buffer.Configure(480, 1, 2048, buffer.ShortTarget(480, 0));
+  float last = -1;
+  for (int i = 0; i < 6000; ++i) {
+    std::vector<float> out(480);
+    CHECK(!buffer.Pull(out));
+    for (float sample : out) {
+      CHECK(sample - last > 0.9f && sample - last < 1.1f);
+      last = sample;
+    }
+    if (buffer.Size() <= 256) break;
+    for (int j = 0; j < 480; ++j) samples[j] = static_cast<float>(1504 + i * 480 + j);
+    buffer.Push(std::span<const float>(samples.data(), 480), false);
+  }
+  CHECK(buffer.ShortTarget(480, 0) == 0);
+}
+
+REX_TEST_CASE("a longer reserve absorbs late audio and grows without throwing the tail away", "[apu]") {
+  rex::apu::PeriodBuffer ring;
+  Block block(512, 0.25f), output(960);
+  ring.Configure(480, 2, 2048);
+  REQUIRE(!ring.Buffered());
+  ring.Configure(480, 2, 2048, 1024);
+  REQUIRE(ring.RefillBlocks() == 4);
+  ring.Push(block, false);
+  ring.Configure(480, 2, 2048, 4800);
+  REQUIRE(ring.Size() == 256);
+  REQUIRE(ring.RefillBlocks() == 17);
+  while (ring.Size() < 4800) {
+    REQUIRE(ring.Fits(256));
+    ring.Push(block, false);
+  }
+  for (int i = 0; i < 9; ++i) {
+    REQUIRE(!ring.Pull(output));
+  }
+  CHECK(output.front() == 0.25f);
+  CHECK(ring.RefillBlocks() >= 16);
+  ring.Configure(8177, 6, 2048);
+  REQUIRE(ring.Size() == 0);
+  CHECK(ring.RefillBlocks() == (8177 + 1024) / 256);
+}
+
+REX_TEST_CASE("long device periods are fed between pulls", "[apu]") {
+  Run({{"apu.driver", "fake"}}, [](rex::apu::IAudioSystem& audio) {
+    auto stream = audio.OpenStream([] {});
+    REQUIRE(stream);
+    Feeder feeder(audio, *stream, Constant(0.25f), 8);
+    REQUIRE(WaitFor([&] { return audio.GetStats().queued_frames >= 6; }));
+    for (auto frames : {8192u, 10101u}) {
+      g_device.pull.SetRequest(frames);
+      (void)g_device.Take();
+      REQUIRE(WaitFor([] { return g_device.GetBlockCount() >= 6; }));
+      const auto blocks = g_device.Take();
+      // Allow the in-flight callback and the initial fill of the device ring.
+      for (size_t i = 2; i < blocks.size(); ++i) {
+        REQUIRE(blocks[i].size() == frames * audio.GetOutputChannels());
+        CHECK(std::ranges::all_of(blocks[i], [](float x) { return x > 0; }));
+      }
+    }
+    audio.CloseStream(*stream);
+  });
+}
+
+REX_TEST_CASE("a drain can consume more than one callback without stopping credits", "[apu]") {
+  for (double clock : {0.9995, 1.0005}) {
+    for (unsigned stall : {10u, 20u, 30u, 40u}) {
+      rex::apu::BurstWindow jitter;
+      for (int i = 0; i < 100; ++i) {
+        const auto time = static_cast<uint64_t>(i * 10.0 / clock);
+        jitter.Add(i < 20 ? time : std::max<uint64_t>(time, 200 + stall), 480);
+      }
+      CHECK(jitter.GroupReserve(2048) == (stall == 40 ? 864u : 0u));
+      CHECK(jitter.GroupReserve(3072) == 0);
+    }
+  }
+  rex::apu::BurstWindow route;
+  for (size_t ms = 0; ms < 2000; ms += 10) {
+    CHECK(route.Add(ms, 480) <= 2400);
+  }
+  CHECK(route.Add(2000, 8177) == 8177);
+  CHECK(route.Add(2001, 8177) == 16354);
+  CHECK(route.Add(2020, 480) == 480);
+  CHECK(route.maximum == 16354);
+
+  rex::apu::PeriodBuffer switching;
+  switching.Configure(8177, 1, 2048);
+  Block tail(16354, 1.0f);
+  switching.Push(tail, false);
+  switching.Configure(480, 1, 2048, switching.ShortTarget(480, 0));
+  CHECK(switching.Fits(256));
+
+  for (double rate : {0.9995, 1.0005}) {
+    rex::apu::PeriodBuffer ring;
+    rex::apu::BurstWindow bursts;
+    Block block(256, 1.0f), out(8177);
+    double now = 0, next = 0, last = 0;
+    size_t due = 0, refill = 0;
+    bool started = false;
+    for (size_t drain : {1024u, 7680u, 8177u, 8478u, 10101u, 16384u}) {
+      const double until = now + 48000 * 7;
+      while (now < until) {
+        now += drain / rate;
+        while (started && next <= now) {
+          if (ring.Fits(256)) {
+            if (next > 96000) REQUIRE(next - last <= 512);
+            last = next;
+            ring.Push(block, false);
+            if (refill && ring.Fits(256)) {
+              ring.Push(block, false);
+              --refill;
+            }
+          }
+          next += 256;
+        }
+        due += drain;
+        while (due >= out.size()) {
+          due -= out.size();
+          const size_t peak = bursts.Add(static_cast<uint64_t>(now / 48), out.size());
+          ring.Configure(out.size(), 1, 2048, 0, peak);
+          if (!started) {
+            started = true;
+            next = now;
+          } else {
+            const bool silent = ring.Pull(out);
+            if (now > 96000) REQUIRE(!silent);
+          }
+          refill = ring.RefillBlocks();
+        }
+      }
+    }
+    CHECK(bursts.maximum >= 2 * out.size());
+  }
+}
+
+REX_TEST_CASE("device clock drift stays within the mixer reserve", "[apu]") {
+  for (size_t period : {8192u, 10101u}) {
+    for (double rate : {0.9995, 1.0005}) {
+      rex::apu::PeriodBuffer ring;
+      for (size_t n : {480u, 1920u, 2048u}) {
+        ring.Configure(n, 2, 2048);
+        REQUIRE(!ring.Buffered());
+      }
+      ring.Configure(period, 2, 2048);
+      REQUIRE(ring.Buffered());
+      Block block(512), out(period * 2);
+      double time = ring.Reserve();
+      size_t written = 0;
+      for (int i = 0; i < 400; ++i) {
+        time += period * rate;
+        while (written + 256 <= time) {
+          REQUIRE(ring.Fits(256));
+          for (size_t j = 0; j < 256; ++j) {
+            block[j * 2] = float(written + j + 1);
+            block[j * 2 + 1] = -block[j * 2];
+          }
+          ring.Push(block, false);
+          written += 256;
+        }
+        REQUIRE(!ring.Pull(out));
+        REQUIRE(ring.Size() > ring.Reserve() - 768);
+        REQUIRE(ring.Size() < ring.Reserve() + 768);
+        REQUIRE(out.front() == -out[1]);
+        REQUIRE(std::abs(out[out.size() - 2] - out[0] - float(period - 1)) < period * .003);
+      }
+      ring.Push(block, true);
+      while (ring.Fits(256)) {
+        ring.Push(block, false);
+      }
+      CHECK(!ring.Pull(out));
+      CHECK(ring.Pull(out));
+    }
+  }
+}
 
 REX_TEST_CASE("a stream is credited with no driver", "[apu]") {
   Run({{"apu.driver", "none"}}, [](rex::apu::IAudioSystem& audio) {
@@ -708,6 +911,24 @@ REX_TEST_CASE("API serves no audio system after its module disconnects", "[apu]"
   app.Finish();
   CHECK(app.probe.after_retire == nullptr);
   CHECK(app.probe.generation_at_disconnect > generation);
+}
+
+REX_TEST_CASE("an idle new stream does not start the reserve clock", "[apu]") {
+  Run({{"apu.driver", "fake"}}, [](rex::apu::IAudioSystem& audio) {
+    g_device.pull.SetRequest(480);
+    auto stream = audio.OpenStream([] {});
+    REQUIRE(stream);
+    (void)g_device.Take();
+    REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 8; }));
+    g_device.pull.SetPaused(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    for (int i = 0; i < 6; ++i) {
+      REQUIRE(audio.Submit(*stream, Constant(0.1f)));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    CHECK(audio.GetStats().queued_frames == 6);
+    audio.CloseStream(*stream);
+  });
 }
 
 REX_TEST_CASE("the device gets exactly the samples it asks for", "[apu]") {

@@ -355,6 +355,51 @@ if (ANDROID)
 endif ()
 
 add_subdirectory(sdl3)
+
+if(ANDROID)
+    # AAudio can call back in small slices of a much larger Bluetooth burst.
+    # SDL's three slots must each hold a burst or the callback runs out of
+    # data before the mixer even gets scheduled. Keep recording unchanged.
+    set(aaudio_dir "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/src/audio/aaudio")
+    set(aaudio_src "${aaudio_dir}/SDL_aaudio.c")
+    set(aaudio_out "${CMAKE_CURRENT_BINARY_DIR}/SDL_aaudio.c")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${aaudio_src}")
+    file(READ "${aaudio_src}" aaudio)
+    # A legacy stream can move without a disconnect. Check on the SDL
+    # producer, never on the platform callback that reads the buffers.
+    string(REPLACE "    int num_buffers;" "    int num_buffers;
+    int playback_burst;
+    Uint64 burst_check;" aaudio "${aaudio}")
+    string(REPLACE "    // AAUDIO_dataCallback picks up our work" [=[    const Uint64 now = SDL_GetTicks();
+    if (now >= hidden->burst_check && !SDL_GetAtomicInt(&hidden->error_callback_triggered)) {
+        hidden->burst_check = now + 1000;
+        const int burst = ctx.AAudioStream_getFramesPerBurst(hidden->stream);
+        if (burst > 0 && burst != hidden->playback_burst) {
+            return RecoverAAudioDevice(device);
+        }
+    }
+    // AAUDIO_dataCallback picks up our work]=] aaudio "${aaudio}")
+    set(update "    SDL_UpdatedAudioDeviceFormat(device);")
+    string(REPLACE "${update}" [=[    if (!recording) {
+        const int burst = ctx.AAudioStream_getFramesPerBurst(hidden->stream);
+        hidden->playback_burst = burst;
+        if (burst > 2 * device->sample_frames) {
+            device->sample_frames = burst;
+        }
+    }
+    SDL_UpdatedAudioDeviceFormat(device);]=] fixed "${aaudio}")
+    if(fixed STREQUAL aaudio)
+        message(FATAL_ERROR "Check the AAudio burst size against this SDL revision")
+    endif()
+    file(CONFIGURE OUTPUT "${aaudio_out}" CONTENT "${fixed}" @ONLY)
+    foreach(target SDL3-shared SDL3-static)
+        if(TARGET ${target})
+            set_property(SOURCE "${aaudio_src}" TARGET_DIRECTORY ${target} PROPERTY HEADER_FILE_ONLY ON)
+            set_property(SOURCE "${aaudio_out}" TARGET_DIRECTORY ${target} PROPERTY INCLUDE_DIRECTORIES "${aaudio_dir}")
+            target_sources(${target} PRIVATE "${aaudio_out}")
+        endif()
+    endforeach()
+endif()
 foreach (sdl_target SDL3-static SDL3-shared SDL3_test SDL_uclibc)
   if (TARGET ${sdl_target})
     target_compile_options(${sdl_target} PRIVATE -w)

@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <span>
 #include <string>
 
@@ -54,6 +55,9 @@ class REX_APU_API AudioSettings final : public SettingOwner {
               "Silence a stream that stays above this peak. When 0, the limit is off",
               Range{0.0, 8.0});
   REX_SETTING(u32, max_queued_frames, 8, "Frames a stream may queue", Range{4, 64}, kLockedInGame);
+
+  // Titles can exclude non-interactive periods from the latency controller.
+  std::atomic<bool> interactive{true};
 };
 
 /**

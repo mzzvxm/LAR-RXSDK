@@ -256,3 +256,51 @@ REX_TEST_CASE("Critical section benchmark: event round trips", "[kernel][benchma
            [&] { return TimeThreads(c, 2, ping_pong); });
   });
 }
+
+#include "kernel/audio_priority.h"
+
+REX_TEST_CASE("only the current mixer lock owner borrows priority until unlock", "[kernel]") {
+  struct Fake {
+    static int& Priority() {
+      static int value = 0;
+      return value;
+    }
+    static unsigned Current() { return 3; }
+    static bool Raise(unsigned id, int& saved) {
+      if (id != 3 || Priority() == -1) return false;
+      saved = Priority();
+      Priority() = 2;
+      return true;
+    }
+    static void Restore(int saved) { Priority() = saved; }
+  };
+  rex::kernel::audio_waits::MixerLock<Fake> lock;
+  lock.address = 10;
+  Fake::Priority() = 1;
+  lock.Waiting(11, 7);
+  lock.Acquired(10, 8);
+  CHECK(Fake::Priority() == 1);
+  lock.Waiting(10, 7);
+  lock.Waiting(10, 7);
+  lock.Leaving(11, 8);
+  CHECK(Fake::Priority() == 2);
+  lock.Leaving(10, 8);
+  CHECK(Fake::Priority() == 1);
+  lock.Acquired(10, 9);
+  CHECK(Fake::Priority() == 2);
+  lock.Leaving(10, 9);
+  lock.Acquired(10, 7);
+  CHECK(Fake::Priority() == 1);
+  lock.Leaving(10, 7);
+  lock.Acquired(10, 8);
+  CHECK(Fake::Priority() == 1);
+  lock.Leaving(10, 8);
+  lock.Waiting(10, 7);
+  lock.Acquired(10, 8);
+  CHECK(Fake::Priority() == 2);
+  lock.Leaving(10, 8);
+  Fake::Priority() = -1;
+  lock.Acquired(10, 9);
+  lock.Leaving(10, 9);
+  CHECK(Fake::Priority() == -1);
+}

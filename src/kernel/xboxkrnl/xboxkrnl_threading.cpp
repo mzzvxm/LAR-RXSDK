@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <optional>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -46,6 +47,8 @@
 #include "kernel/title_state.h"
 #include "kernel/kernel_pool.h"
 #include "kernel/kernel.h"
+
+#include "kernel/audio_waits.h"
 
 namespace rex::kernel::xboxkrnl {
 using namespace rex::kernel;
@@ -915,6 +918,11 @@ u32 KeWaitForSingleObject(u32 object_address, u32 wait_reason, u32 processor_mod
 
 u32 KeWaitForSingleObject_entry(MappedVoid object_ptr, u32 wait_reason, u32 processor_mode,
                                 u32 alertable, MappedU64 timeout_ptr) {
+  std::optional<audio_waits::Span> trace;
+  if (audio_waits::tracing.load(std::memory_order_relaxed)) {
+    audio_waits::Identify(KernelThread::GetCallingThread()->GetCreationParams()->start_address);
+    trace.emplace("KeWaitForSingleObject", object_ptr.GetGuestAddress());
+  }
   u64 timeout = timeout_ptr ? static_cast<u64>(*timeout_ptr) : 0u;
   auto result = KeWaitForSingleObject(object_ptr.GetGuestAddress(), wait_reason, processor_mode,
                                       alertable, timeout_ptr ? &timeout : nullptr);
@@ -923,6 +931,11 @@ u32 KeWaitForSingleObject_entry(MappedVoid object_ptr, u32 wait_reason, u32 proc
 
 u32 NtWaitForSingleObjectEx_entry(u32 object_handle, u32 wait_mode, u32 alertable,
                                   MappedU64 timeout_ptr) {
+  std::optional<audio_waits::Span> trace;
+  if (audio_waits::tracing.load(std::memory_order_relaxed)) {
+    audio_waits::Identify(KernelThread::GetCallingThread()->GetCreationParams()->start_address);
+    trace.emplace("NtWaitForSingleObjectEx", object_handle);
+  }
   u64 timeout = timeout_ptr ? static_cast<u64>(*timeout_ptr) : 0u;
   ObjectPin object = kernel::GetCurrent().GetObjectTable().Get(object_handle);
   if (!object) {
@@ -940,6 +953,11 @@ u32 NtWaitForSingleObjectEx_entry(u32 object_handle, u32 wait_mode, u32 alertabl
 u32 KeWaitForMultipleObjects_entry(u32 count, MappedU32 objects_ptr, u32 wait_type, u32 wait_reason,
                                    u32 processor_mode, u32 alertable, MappedU64 timeout_ptr,
                                    [[maybe_unused]] MappedVoid wait_block_array_ptr) {
+  std::optional<audio_waits::Span> trace;
+  if (audio_waits::tracing.load(std::memory_order_relaxed)) {
+    audio_waits::Identify(KernelThread::GetCallingThread()->GetCreationParams()->start_address);
+    trace.emplace("KeWaitForMultipleObjects", objects_ptr.GetGuestAddress());
+  }
   REX_ASSERT(wait_type <= 1);
 
   std::vector<ObjectPin> objects;

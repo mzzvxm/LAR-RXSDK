@@ -41,6 +41,9 @@
 #include "kernel/kernel.h"
 #include <rex/kernel/types/xex.h>
 
+#include "kernel/audio_waits.h"
+#include "kernel/audio_priority.h"
+
 namespace rex::kernel::xboxkrnl {
 using namespace rex::kernel;
 
@@ -593,6 +596,10 @@ void RtlEnterCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
       }
       cs->owning_thread = cur_thread;
       cs->recursion_count = 1;
+      audio_waits::mixer_lock.Acquired(cs.GetGuestAddress(), cur_thread);
+      if (audio_waits::mixer_lock.Matches(cs.GetGuestAddress())) {
+        audio_waits::Holding(cs.GetGuestAddress());
+      }
       return;
     }
     while (true) {
@@ -609,12 +616,23 @@ void RtlEnterCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
   }
 
   if (AddLockCount(*cs, 1) != 0) {
+    if (audio_waits::mixer_lock.Matches(cs.GetGuestAddress())) {
+      audio_waits::Identify(KernelThread::GetCallingThread()->GetCreationParams()->start_address);
+      if (audio_waits::mixer) {
+        audio_waits::mixer_lock.Waiting(cs.GetGuestAddress(), cur_thread);
+      }
+    }
+    audio_waits::Span wait("critical", cs.GetGuestAddress(), cs->owning_thread);
     AcquireContended(cs);
   }
 
   REX_ASSERT(cs->owning_thread == 0);
   cs->owning_thread = cur_thread;
   cs->recursion_count = 1;
+  audio_waits::mixer_lock.Acquired(cs.GetGuestAddress(), cur_thread);
+  if (audio_waits::mixer_lock.Matches(cs.GetGuestAddress())) {
+    audio_waits::Holding(cs.GetGuestAddress());
+  }
 }
 
 u32 RtlTryEnterCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
@@ -623,6 +641,10 @@ u32 RtlTryEnterCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
   if (TryAcquireLockCount(*cs)) {
     cs->owning_thread = thread;
     cs->recursion_count = 1;
+    audio_waits::mixer_lock.Acquired(cs.GetGuestAddress(), thread);
+    if (audio_waits::mixer_lock.Matches(cs.GetGuestAddress())) {
+      audio_waits::Holding(cs.GetGuestAddress());
+    }
     return 1;
   } else if (cs->owning_thread == thread) {
     AddLockCount(*cs, 1);
@@ -644,6 +666,12 @@ void RtlLeaveCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
     return;
   }
 
+  if (audio_waits::watch_address.load(std::memory_order_relaxed) == cs.GetGuestAddress()) {
+    audio_waits::Released(cs.GetGuestAddress(), cs->owning_thread,
+                          KernelThread::GetCallingThread()->GetCreationParams()->start_address,
+                          audio_waits::HostPriority::Current());
+  }
+  audio_waits::mixer_lock.Leaving(cs.GetGuestAddress(), cs->owning_thread);
   cs->owning_thread = 0;
   if (AddLockCount(*cs, -1) != -1) {
     auto event = kernel::GetCurrent().GetObjectTable().Resolve<EventObject>(cs.GetGuestAddress());

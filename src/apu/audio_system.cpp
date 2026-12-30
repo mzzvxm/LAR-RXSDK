@@ -14,6 +14,7 @@
 #include <rex/utility.h>
 
 #include "apu/mix.h"
+#include "apu/period_buffer.h"
 
 namespace rex::apu {
 
@@ -33,6 +34,7 @@ struct QueuedFrame {
 
 struct Slot {
   bool open = false;
+  bool received = false;
   u32 generation = 0;
   std::deque<QueuedFrame> queue;
   MoveOnlyFunction<void()> on_frame_played;
@@ -68,7 +70,15 @@ struct AudioSystem::State {
   u32 out_samples = 0;
   u32 out_pos = 0;
   u32 out_channels = 0;
+  PeriodBuffer ring;
+  size_t refill = 0;
+  AudioReserve reserve;
+  BurstWindow bursts;
+  bool start_clock = false;
   bool pad = false;
+  Clock::time_point report;
+  u32 periods = 0, silence = 0;
+  size_t logged_period = 0;
   MoveOnlyFunction<void(u32)> mix_period;
 
   std::array<MixSlot, kMaxStreams> mix_slots;
@@ -102,6 +112,7 @@ Result<rex::apu::AudioStreamID> AudioSystem::OpenStream(MoveOnlyFunction<void()>
       continue;
     }
     slot.open = true;
+    slot.received = false;
     slot.generation = state_->next_generation++;
     slot.queue.clear();
     slot.on_frame_played = std::move(on_frame_played);
@@ -139,6 +150,7 @@ Result<void> AudioSystem::Submit(rex::apu::AudioStreamID stream, rex::apu::Audio
   std::ranges::copy(frame, queued.samples.begin());
   queued.submitted = Clock::now();
   slot.queue.push_back(queued);
+  slot.received = true;
   return Ok();
 }
 
@@ -177,9 +189,19 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
   s.out_samples = 0;
   s.out_pos = 0;
   s.out_channels = 0;
+  s.ring = {};
+  s.refill = 0;
+  s.reserve = {};
+  s.bursts = {};
+  if (settings_.max_queued_frames.Get() == 12) s.reserve.frames = 1024;
+  s.start_clock = false;
+  s.report = Clock::now();
+  s.logged_period = 0;
+  s.periods = s.silence = 0;
 
   s.mix_period = [this](u32 out_channels) {
     State& s = *state_;
+    s.pad = false;
     std::array<bool, kMaxStreams> have{};
     std::array<QueuedFrame, kMaxStreams> taken;
     std::array<u32, kMaxStreams> generations{};
@@ -194,7 +216,8 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
         generations[i] = slot.generation;
         if (slot.queue.empty()) {
           s.underruns.fetch_add(1);
-          s.pad = true;
+          // Opening a stream can precede its first sound by several seconds.
+          s.pad |= slot.received;
           continue;
         }
         taken[i] = slot.queue.front();
@@ -216,6 +239,7 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
       }
     }
 
+    s.pad = s.pad && std::none_of(have.begin(), have.end(), [](bool h) { return h; });
     const f64 limit = settings_.peak_limit.Get();
     s.planar.fill(0.0f);
     for (u32 i = 0; i < kMaxStreams; ++i) {
@@ -267,16 +291,94 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
     return rex::apu::AudioFill([this](std::span<f32> samples, u32 channels) {
       State& s = *state_;
       std::lock_guard lock(s.mix_mutex);
-      s.pad = false;
-      size_t done = 0;
-      while (done < samples.size()) {
-        if (s.out_pos >= s.out_samples || s.out_channels != channels) {
-          s.mix_period(channels);
+      const auto now = Clock::now();
+      const size_t period = samples.size() / channels;
+      const size_t queue = settings_.max_queued_frames.Get() * kAudioChannelSamples;
+      const bool running = s.ring.Buffered();
+      const bool same_channels = s.ring.Channels() == channels;
+      // SDL's rate conversion can alternate between adjacent frame counts.
+      const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch());
+      const size_t peak = s.bursts.Add(static_cast<uint64_t>(ms.count()), period);
+      const size_t grouped = s.bursts.GroupReserve(queue);
+      const size_t target = s.ring.ShortTarget(period, std::max(s.reserve.frames, grouped));
+      size_t tail = 0;
+      bool silence = false;
+      if (running && same_channels && period <= queue && !target) {
+        tail = s.ring.Size() * channels;
+        silence = s.ring.Pull(samples.first(tail));
+      }
+      const bool changed = s.ring.Configure(period, channels, queue, target, peak);
+      if (changed &&
+          (!same_channels || running != s.ring.Buffered() ||
+           period + 1 < s.logged_period || period > s.logged_period + 1)) {
+        s.logged_period = period;
+        REXAPU_INFO("audio output: period={} channels={} queue={} clocked={}",
+                    period, channels, queue, s.ring.Buffered());
+      }
+      if (s.ring.Buffered()) {
+        if (!running && s.out_channels == channels && s.out_pos < s.out_samples) {
+          s.ring.Push({s.out.data() + s.out_pos, s.out_samples - s.out_pos}, s.pad);
         }
-        const size_t count = std::min<size_t>(samples.size() - done, s.out_samples - s.out_pos);
-        std::copy_n(s.out.data() + s.out_pos, count, samples.data() + done);
-        done += count;
-        s.out_pos += static_cast<u32>(count);
+        s.out_pos = s.out_samples;
+        // A new route can pull immediately, before the first timer tick.
+        // Prime once and retain the old tail rather than play it, pad the
+        // rest and start the next burst with no scheduling margin.
+        if (changed && !running && period > queue && s.ring.Size() < period) {
+          std::fill(samples.begin(), samples.end(), 0.f);
+          silence = true;
+        } else if (!running) {
+          // Start the short-period cushion without muting a whole pull.
+          while (s.ring.Size() < period) {
+            s.mix_period(channels);
+            s.ring.Push({s.out.data(), s.out_samples}, s.pad);
+            s.out_pos = s.out_samples;
+          }
+          silence = s.ring.Pull(samples);
+        } else {
+          silence = s.ring.Pull(samples);
+        }
+        if (target == 1 && period <= queue && s.ring.Size() <= kAudioChannelSamples) {
+          // Save the sub-block tail for the next direct callback. A device
+          // aligned with the clock may never drain the last fraction itself.
+          s.out_pos = 0;
+          s.out_samples = static_cast<u32>(s.ring.Size() * channels);
+          s.out_channels = channels;
+          s.pad = s.ring.Pull({s.out.data(), s.out_samples});
+          s.ring.Configure(period, channels, queue);
+        }
+        s.refill = s.ring.RefillBlocks();
+        if (!running) {
+          {
+            std::lock_guard wake_lock(s.wake_mutex);
+            s.start_clock = true;
+          }
+          s.wake.notify_one();
+        }
+      } else {
+        size_t done = tail;
+        while (done < samples.size()) {
+          if (s.out_pos >= s.out_samples || s.out_channels != channels) {
+            s.mix_period(channels);
+          }
+          silence |= s.pad;
+          const size_t count = std::min<size_t>(samples.size() - done, s.out_samples - s.out_pos);
+          std::copy_n(s.out.data() + s.out_pos, count, samples.data() + done);
+          done += count;
+          s.out_pos += static_cast<u32>(count);
+        }
+      }
+      if (period <= queue &&
+          s.reserve.Observe(period, settings_.interactive.load(std::memory_order_relaxed), silence)) {
+        REXAPU_INFO("audio output: target reserve={} frames", s.reserve.frames);
+      }
+      ++s.periods;
+      s.silence += silence;
+      if (now - s.report >= std::chrono::minutes(1)) {
+        REXAPU_INFO("audio output: periods={} silence={} peak50={} cushion={}", s.periods,
+                    s.silence, s.bursts.maximum, s.ring.Reserve());
+        s.bursts.maximum = 0;
+        s.report = now;
+        s.periods = s.silence = 0;
       }
     });
   };
@@ -294,20 +396,63 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
   s.thread = std::thread([this, make_fill, wanted_channels] {
     State& s = *state_;
     auto next = Clock::now() + kPeriod;
+    auto watch = Clock::now() + kDeviceWatch;
+    bool clocked = false;
     for (;;) {
       const bool pulled = s.driver && s.device_open;
       {
         std::unique_lock lock(s.wake_mutex);
-        if (s.wake.wait_until(lock, pulled ? Clock::now() + kDeviceWatch : next,
-                              [&] { return s.stop; })) {
+        const auto deadline = !pulled ? next : clocked ? std::min(next, watch) : watch;
+        s.wake.wait_until(lock, deadline, [&] { return s.stop || s.start_clock; });
+        if (s.stop) {
           break;
+        }
+        if (s.start_clock) {
+          s.start_clock = false;
+          clocked = pulled;
+          next = Clock::now();
         }
       }
       if (pulled) {
+        if (clocked && Clock::now() >= next) {
+          std::lock_guard lock(s.mix_mutex);
+          clocked = s.ring.Buffered();
+          // Return at most one extra credit per tick while rebuilding the
+          // reserve. Never ask the guest for an entire burst in one go.
+          for (int i = 0; i < 2 && s.ring.Fits(kAudioChannelSamples); ++i) {
+            if (i) {
+              if (!s.refill) break;
+              std::lock_guard slots(s.mutex);
+              if (std::any_of(s.slots.begin(), s.slots.end(), [](const Slot& slot) {
+                    return slot.open && slot.queue.size() < 2;
+                  })) break;
+            }
+            s.mix_period(static_cast<u32>(s.ring.Channels()));
+            // A late guest can still meet the device deadline. Spend the
+            // reserve first and only pad at the actual pull.
+            if (!s.pad) {
+              s.ring.Push({s.out.data(), s.out_samples}, false);
+              if (i) {
+                --s.refill;
+              }
+            }
+            s.out_pos = s.out_samples;
+          }
+          next += kPeriod;
+          if (next + kDeviceWatch < Clock::now()) {
+            next = Clock::now() + kPeriod;
+          }
+        }
+        if (Clock::now() < watch) {
+          continue;
+        }
+        watch = Clock::now() + kDeviceWatch;
         if (s.driver->IsDeviceLost()) {
           REXAPU_WARN("the audio device was lost");
           s.driver->CloseDevice();
           s.device_open = false;
+          clocked = false;
+          s.ring = {};
           s.channels = 2;
           s.reopen_wait = kReopenPeriods;
           next = Clock::now() + kPeriod;
@@ -320,6 +465,7 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
         {
           std::lock_guard lock(s.mix_mutex);
           s.mix_period(s.channels.load());
+          s.out_pos = s.out_samples;
         }
         if (s.driver) {
           if (s.reopen_wait > 0) {
