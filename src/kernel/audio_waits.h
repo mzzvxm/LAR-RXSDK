@@ -30,7 +30,7 @@ inline std::mutex guard;
 inline unsigned watched = 0;
 inline Sample release;
 
-inline void Location(Sample& s) {
+inline void Location([[maybe_unused]] Sample& s) {
 #if defined(__linux__)
   s.cpu = sched_getcpu();
   s.priority = getpriority(PRIO_PROCESS, 0);

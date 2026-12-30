@@ -22,7 +22,7 @@ struct HostPriority {
     return 0;
 #endif
   }
-  static bool Raise(unsigned tid, int& saved) {
+  static bool Raise([[maybe_unused]] unsigned tid, [[maybe_unused]] int& saved) {
 #if defined(_WIN32)
     HANDLE thread = OpenThread(THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION, FALSE, tid);
     if (!thread) return false;
@@ -39,7 +39,7 @@ struct HostPriority {
     return false;
 #endif
   }
-  static void Restore(int saved) {
+  static void Restore([[maybe_unused]] int saved) {
 #if defined(_WIN32)
     if (GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_HIGHEST)
       SetThreadPriority(GetCurrentThread(), saved);
