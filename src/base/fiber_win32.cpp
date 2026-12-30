@@ -13,6 +13,8 @@
 #include <Windows.h>
 #include <rex/platform/thread.h>
 
+#include "stack_reservation.h"
+
 #include <cassert>
 #include <memory>
 
@@ -39,7 +41,9 @@ Fiber* Fiber::ConvertCurrentThread() {
 
 Fiber* Fiber::Create(size_t stack_size, void (*entry)(void*), void* arg) {
   auto f = std::make_unique<Fiber>();
-  f->handle_ = ::CreateFiber(stack_size, reinterpret_cast<LPFIBER_START_ROUTINE>(entry), arg);
+  // CreateFiber would commit the whole size at once; this reserves it and commits as it is used.
+  f->handle_ = ::CreateFiberEx(0, StackReservation(stack_size), 0,
+                               reinterpret_cast<LPFIBER_START_ROUTINE>(entry), arg);
   if (!f->handle_) {
     return nullptr;
   }

@@ -17,6 +17,7 @@ static_assert(REX_PLATFORM_WIN32, "This file is Windows-only");
 
 #include "platform_win.h"
 #include "base/sleep_state.h"
+#include "base/stack_reservation.h"
 
 #include <algorithm>
 #include <array>
@@ -747,8 +748,10 @@ std::unique_ptr<Thread> Thread::Create(CreationParameters params,
   auto start_data = std::make_unique<ThreadStartData>(std::move(start_routine));
   ThreadStartData* const start = start_data.release();
   detail::AddThread();
-  HANDLE handle = CreateThread(nullptr, params.stack_size, ThreadStartRoutine, start,
-                               params.create_suspended ? CREATE_SUSPENDED : 0, nullptr);
+  // Without this flag Windows takes the size as the memory to commit at once, used or not.
+  HANDLE handle = CreateThread(
+      nullptr, StackReservation(params.stack_size), ThreadStartRoutine, start,
+      STACK_SIZE_PARAM_IS_A_RESERVATION | (params.create_suspended ? CREATE_SUSPENDED : 0), nullptr);
   if (handle) {
     return std::make_unique<Win32Thread>(handle);
   }
