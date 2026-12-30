@@ -365,6 +365,29 @@ REX_TEST_CASE("long device periods are fed between pulls", "[apu]") {
   });
 }
 
+REX_TEST_CASE("focus ramps once per frame across output blocks", "[apu]") {
+  rex::apu::OutputGain gain;
+  std::array<float, 480> block;
+  block.fill(1.f);
+  gain.Apply(block, 2, 0.3f);
+  CHECK(block[0] < 1.f && block[0] > 0.99f);
+  CHECK(block[0] == block[1]);
+  CHECK(block.back() > 0.64f && block.back() < 0.66f);
+  block.fill(1.f);
+  gain.Apply(block, 2, 0.3f);
+  CHECK(block.back() == 0.3f);
+  block.fill(1.f);
+  gain.Apply(block, 2, 1.f);
+  CHECK(block[0] > 0.3f && block[0] < 0.31f);
+  block.fill(1.f);
+  gain.Apply(block, 1, 0.f);
+  CHECK(block[0] > 0.64f && block[0] < 0.66f);
+  CHECK(block.back() == 0.f);
+  block.fill(1.f);
+  gain.Apply(block, 1, 1.f);
+  CHECK(block.back() == 1.f);
+}
+
 REX_TEST_CASE("Android output follows the route and grows one write per xrun observation", "[apu]") {
   rex::apu::OutputTuning bt(8177);
   CHECK(bt.step == 960);

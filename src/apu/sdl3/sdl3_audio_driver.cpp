@@ -15,7 +15,6 @@
 
 #ifdef __ANDROID__
 #include <chrono>
-#include "apu/android_output.h"
 #endif
 
 namespace rex::apu::sdl3 {
@@ -168,6 +167,7 @@ void SDL3AudioDriver::WriteAndroid(int burst, int size, unsigned route) {
     }
     if (offset == step) {
       fill_(std::span<f32>(scratch_), channels_);
+      gain_.Apply(scratch_, channels_, Output().level.load());
       offset = 0;
     }
     const int written = AAudioStream_write(output_, scratch_.data() + offset * channels_,
@@ -246,6 +246,9 @@ void SDL3AudioDriver::Pull(SDL_AudioStream* stream, int additional_amount) {
   }
   scratch_.resize(count);
   fill_(std::span<f32>(scratch_.data(), count), channels_);
+#ifdef __ANDROID__
+  gain_.Apply(scratch_, channels_, Output().level.load());
+#endif
   SDL_PutAudioStreamData(stream, scratch_.data(), static_cast<int>(count * sizeof(f32)));
 }
 

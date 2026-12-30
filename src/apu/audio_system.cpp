@@ -36,6 +36,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_rexglue_AudioOutput_routeChanged(JNIE
 extern "C" JNIEXPORT void JNICALL Java_com_rexglue_AudioOutput_active(JNIEnv*, jclass, jboolean active) {
   Output().active = active == JNI_TRUE;
 }
+
+extern "C" JNIEXPORT void JNICALL Java_com_rexglue_AudioOutput_level(JNIEnv*, jclass, jfloat level) {
+  Output().level = std::clamp(level, 0.f, 1.f);
+}
 #endif
 
 namespace {

@@ -12,6 +12,7 @@
 #pragma once
 
 #ifdef __ANDROID__
+#include "apu/android_output.h"
 #include <aaudio/AAudio.h>
 #include <atomic>
 #include <thread>
@@ -50,6 +51,7 @@ class SDL3AudioDriver final : public IAudioDriver {
 #ifdef __ANDROID__
   bool OpenAndroid();
   void WriteAndroid(int burst, int size, unsigned route);
+  OutputGain gain_;
   AAudioStream* output_ = nullptr;
   std::atomic<bool> lost_{false};
   std::thread writer_;

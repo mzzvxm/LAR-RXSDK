@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <span>
 
 #ifdef __ANDROID__
 #include <rex/platform.h>
@@ -39,8 +40,31 @@ struct OutputTuning {
   int last_xruns = 0;
 };
 
+// Keep all channels at the same gain. A change takes 10 ms at 48 kHz,
+// including when a second focus change interrupts a ramp.
+class OutputGain {
+ public:
+  void Apply(std::span<float> samples, unsigned channels, float level) {
+    if (target_ != level) {
+      target_ = level;
+      step_ = (level - current_) / 480;
+      remaining_ = 480;
+    }
+    if (!remaining_ && current_ == 1.f) return;
+    for (std::size_t i = 0; i < samples.size(); i += channels) {
+      if (remaining_) current_ = --remaining_ ? current_ + step_ : target_;
+      for (unsigned c = 0; c < channels; ++c) samples[i + c] *= current_;
+    }
+  }
+
+ private:
+  float current_ = 1.f, target_ = 1.f, step_ = 0.f;
+  int remaining_ = 0;
+};
+
 #ifdef __ANDROID__
 struct AndroidOutput {
+  std::atomic<float> level{1.f};
   std::atomic<int> latency_ms{-1};
   std::atomic<unsigned> route{0};
   std::atomic<bool> active{true};
