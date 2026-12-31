@@ -420,8 +420,9 @@ REX_TEST_CASE("session cap reserves space for errors and crash lines", "[base][l
     REXLOG_ERROR("oversized {}", std::string(1000000, 'b'));
     app.Finish();
     const auto files = LogFiles(folder.path);
-    if (!absolute) REQUIRE(files.size() == 1);
-    const auto file = absolute ? named : files[0];
+    // The log and the pair that holds its newest lines.
+    if (!absolute) REQUIRE(files.size() == 3);
+    const auto file = absolute ? named : folder.path / "logs" / "harness_001.log";
     const auto text = ReadFile(file);
     const std::string notice = "Log file size limit reached;";
     REQUIRE(text.find(notice) != std::string::npos);
