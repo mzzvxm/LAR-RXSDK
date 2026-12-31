@@ -31,7 +31,8 @@ namespace rex::log {
 namespace {
 
 std::optional<i32> RunNumber(const std::filesystem::path& file, std::string_view prefix) {
-  if (file.extension() != ".log") {
+  if (const auto extension = file.extension();
+      extension != ".log" && extension != ".tail" && extension != ".tail-old") {
     return std::nullopt;
   }
   const std::string stem = rex::string::PathToUTF8(file.stem());

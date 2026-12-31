@@ -122,7 +122,8 @@ See [Settings Reference](../reference/cvars.md#log) for every `log` setting.
 - An absolute `log.file_name` is the path of the file itself, with no run number.
 - A `log.file` value that is a path is an old form. See [log.file](../reference/cvars.md#logfile) for what the registry does with it.
 - When `log.folder_budget` is above 0, the logger removes the oldest runs of the same name until the files fit in that many bytes.
-- When `log.session_budget` is above 0, ordinary lines are capped and an oversized explicitly named log is rotated to `.old` when opened.
+- When `log.session_budget` is above 0, a session's log stays near that many bytes and keeps both its start and its end. The log file takes the first half. Later lines go to a `.tail` file beside it, and each time that file reaches a quarter of the budget it replaces the `.tail-old` file. Errors and crash lines are also written to the log file itself.
+- With a session budget, an explicitly named log that is already larger than the budget is renamed to `.old` when it is opened.
 
 ### Level Letters
 

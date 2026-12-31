@@ -1,3 +1,4 @@
+#include "base/capped_file_sink.h"
 #include "base/logger.h"
 #include "base/platform/host_file_sync.h"
 
@@ -244,60 +245,6 @@ class ConsumerSink final : public spdlog::sinks::base_sink<spdlog::details::null
  private:
   ILogSink& target_;
   const u64& sequence_;
-};
-
-// Keep a bounded reserve for errors and the crash category after ordinary lines stop.
-// POSIX crash reporters can append outside this sink. From their code, not a measurement:
-// LARecomp's Linux reporter emits at most 67 records of 1,152 bytes (77,184 bytes), and the
-// SDK reporter at most 96 records of 513 bytes (49,248 bytes). Each record may contain newlines.
-class CappedFileSink final : public spdlog::sinks::base_sink<std::mutex> {
- public:
-  CappedFileSink(const spdlog::filename_t& path, u64 budget)
-      : budget_(budget), limit_(budget + 1000000) {
-    file_.open(path, false);
-    written_ = file_.size();
-  }
-
- protected:
-  void sink_it_(const spdlog::details::log_msg& message) override {
-    const bool emergency =
-        message.level >= spdlog::level::err || message.logger_name == "larecomp_crash";
-    if (!emergency && (capped_ || written_ >= budget_)) {
-      Notice();
-      return;
-    }
-    spdlog::memory_buf_t line;
-    formatter_->format(message, line);
-    const u64 limit = emergency ? limit_ - (capped_ ? 0 : kNotice.size()) : budget_;
-    if (written_ > limit || line.size() > limit - written_) {
-      if (!emergency) Notice();
-      return;
-    }
-    file_.write(line);
-    written_ += line.size();
-    if (written_ >= budget_) Notice();
-  }
-
-  void flush_() override { file_.flush(); }
-
- private:
-  void Notice() {
-    if (capped_) return;
-    capped_ = true;
-    if (written_ > limit_ || kNotice.size() > limit_ - written_) return;
-    spdlog::memory_buf_t line;
-    line.append(kNotice.data(), kNotice.data() + kNotice.size());
-    file_.write(line);
-    written_ += line.size();
-  }
-
-  static constexpr std::string_view kNotice =
-      "Log file size limit reached; ordinary lines are no longer written.\n";
-  spdlog::details::file_helper file_;
-  u64 budget_;
-  u64 limit_;
-  u64 written_ = 0;
-  bool capped_ = false;
 };
 
 }  // namespace
@@ -875,7 +822,7 @@ Result<void> Logger::State::OpenFile(const std::filesystem::path& log_root,
         if (open_file) {
           std::shared_ptr<spdlog::sinks::sink> opened;
           if (cap > 0) {
-            opened = std::make_shared<log::CappedFileSink>(path.native(), static_cast<u64>(cap));
+            opened = std::make_shared<log::CappedFileSink>(path, static_cast<u64>(cap));
           } else {
             opened = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path.native(), false);
           }

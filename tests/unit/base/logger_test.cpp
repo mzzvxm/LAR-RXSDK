@@ -423,7 +423,7 @@ REX_TEST_CASE("session cap reserves space for errors and crash lines", "[base][l
     if (!absolute) REQUIRE(files.size() == 1);
     const auto file = absolute ? named : files[0];
     const auto text = ReadFile(file);
-    const std::string notice = "Log file size limit reached; ordinary lines are no longer written.";
+    const std::string notice = "Log file size limit reached;";
     REQUIRE(text.find(notice) != std::string::npos);
     CHECK(text.find(notice) == text.rfind(notice));
     CHECK(text.find("ordinary 0 ") != std::string::npos);
@@ -436,6 +436,27 @@ REX_TEST_CASE("session cap reserves space for errors and crash lines", "[base][l
     REX_LOGGER().RemoveCategories(rex::log::kCrashTestTable);
   }
   ResetLogger();
+}
+
+REX_TEST_CASE("a capped log keeps the newest lines beside it", "[base][logger]") {
+  ResetLogger();
+  rex::test::TempFolder folder("rex_logger_tail_");
+  HarnessApp app(folder.path);
+  REQUIRE(app.Start({"--log.session_budget=8192", "--log.console=false", "--log.debugger=false",
+                     "--log.pattern=%v"}));
+  for (int i = 0; i < 400; ++i) REXLOG_INFO("line {:04d} {}", i, std::string(90, 'a'));
+  app.Finish();
+  const auto logs = folder.path / "logs";
+  const auto head = ReadFile(logs / "harness_001.log");
+  const auto tail = ReadFile(logs / "harness_001.tail");
+  const auto older = ReadFile(logs / "harness_001.tail-old");
+  CHECK(head.find("line 0000 ") != std::string::npos);
+  CHECK(head.find("line 0399 ") == std::string::npos);
+  CHECK(tail.find("line 0399 ") != std::string::npos);
+  CHECK(older.size() > 1800);
+  CHECK(older.size() <= 2048);
+  CHECK(tail.size() <= 2048);
+  CHECK(head.size() <= 4096 + 200);
 }
 
 REX_TEST_CASE("oversized explicitly named logs rotate without losing the original on failure",
