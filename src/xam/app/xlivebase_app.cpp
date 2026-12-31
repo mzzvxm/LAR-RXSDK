@@ -15,6 +15,7 @@
 #include "xam/categories.h"
 #include <rex/platform/thread.h>
 #include <rex/xam/title_lifecycle.h>
+#include "xam/poll_log.h"
 #include "xam/stub_log.h"
 #include "xam/xam_friends.h"
 
@@ -116,7 +117,10 @@ kernel::X_HRESULT XLiveBaseApp::DispatchMessageSync(u32 message, u32 buffer_ptr,
   switch (message) {
     case 0x00058004: {
       REX_ASSERT(!buffer_length || buffer_length == 4);
-      REXXAM_DEBUG("XLiveBaseGetLogonId({:08X})", buffer_ptr);
+      static PollLog log;
+      if (const u64 count = log.Next()) {
+        REXXAM_DEBUG("XLiveBaseGetLogonId({:08X}), {} so far", buffer_ptr, count);
+      }
       memory::store<be_u32>(buffer + 0, 1);
       return kernel::X_E_SUCCESS;
     }
@@ -135,7 +139,11 @@ kernel::X_HRESULT XLiveBaseApp::DispatchMessageSync(u32 message, u32 buffer_ptr,
     }
     case 0x00058009: {
       // CXLiveLogon::IsOnline / GetLogonUsers: the game checks Xbox Live status.
-      REXXAM_DEBUG("CXLiveLogon::IsOnline({:08X}, {:08X})", buffer_ptr, buffer_length);
+      static PollLog log;
+      if (const u64 count = log.Next()) {
+        REXXAM_DEBUG("CXLiveLogon::IsOnline({:08X}, {:08X}), {} so far", buffer_ptr, buffer_length,
+                     count);
+      }
       if (buffer_length >= 4) {
         std::memset(buffer, 0, buffer_length);
       }
@@ -145,7 +153,11 @@ kernel::X_HRESULT XLiveBaseApp::DispatchMessageSync(u32 message, u32 buffer_ptr,
       // XUserMuteListQuery(dwUserIndex, XuidRemoteTalker, pfOnMuteList):
       //   buffer_ptr (arg1)    = { be_u32 user_index, u32 pad, be_u64 xuid, be_u32 out_result }
       //   buffer_length (arg2) = guest pointer to be_u32 pfOnMuteList (BOOL*)
-      REXXAM_DEBUG("XUserMuteListQuery({:08X}, {:08X})", buffer_ptr, buffer_length);
+      static PollLog log;
+      if (const u64 count = log.Next()) {
+        REXXAM_DEBUG("XUserMuteListQuery({:08X}, {:08X}), {} so far", buffer_ptr, buffer_length,
+                     count);
+      }
       memory::store<be_u32>(membase_.TranslateVirtual(buffer_length), 0);
       memory::store<be_u32>(buffer + 16, 0);
       return kernel::X_E_SUCCESS;
