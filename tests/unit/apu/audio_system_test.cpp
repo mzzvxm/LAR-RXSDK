@@ -309,7 +309,7 @@ REX_TEST_CASE("the last reserve step drains without dropping samples", "[apu]") 
     std::vector<float> out(480);
     CHECK(!buffer.Pull(out));
     for (float sample : out) {
-      CHECK(sample - last > 0.9f && sample - last < 1.1f);
+      CHECK((sample - last > 0.9f && sample - last < 1.1f));
       last = sample;
     }
     if (buffer.Size() <= 256) break;
@@ -370,18 +370,18 @@ REX_TEST_CASE("focus ramps once per frame across output blocks", "[apu]") {
   std::array<float, 480> block;
   block.fill(1.f);
   gain.Apply(block, 2, 0.3f);
-  CHECK(block[0] < 1.f && block[0] > 0.99f);
+  CHECK((block[0] < 1.f && block[0] > 0.99f));
   CHECK(block[0] == block[1]);
-  CHECK(block.back() > 0.64f && block.back() < 0.66f);
+  CHECK((block.back() > 0.64f && block.back() < 0.66f));
   block.fill(1.f);
   gain.Apply(block, 2, 0.3f);
   CHECK(block.back() == 0.3f);
   block.fill(1.f);
   gain.Apply(block, 2, 1.f);
-  CHECK(block[0] > 0.3f && block[0] < 0.31f);
+  CHECK((block[0] > 0.3f && block[0] < 0.31f));
   block.fill(1.f);
   gain.Apply(block, 1, 0.f);
-  CHECK(block[0] > 0.64f && block[0] < 0.66f);
+  CHECK((block[0] > 0.64f && block[0] < 0.66f));
   CHECK(block.back() == 0.f);
   block.fill(1.f);
   gain.Apply(block, 1, 1.f);
