@@ -54,12 +54,6 @@ constexpr auto kJoystickPollGap =
 // it, so the tests give it a moment and ask again.
 constexpr auto kReaderTurn = std::chrono::milliseconds(20);
 
-auto ReadState(rex::hid::IInputDriver& driver, rex::hid::PadDeviceID id) {
-  static_cast<void>(driver.GetDeviceState(id));
-  std::this_thread::sleep_for(kReaderTurn);
-  return driver.GetDeviceState(id);
-}
-
 class TrackingContext final : public rex::IDriverContext {
  public:
   rex::ISettingsRegistry& GetSettingsRegistry() override { return REX_SETTINGS(); }
@@ -82,6 +76,14 @@ class TrackingContext final : public rex::IDriverContext {
 
   std::vector<rex::MoveOnlyFunction<void()>> posted;
 };
+
+// The posted work is the reading itself where SDL's event loop does it (macOS).
+auto ReadState(rex::hid::IInputDriver& driver, TrackingContext& context, rex::hid::PadDeviceID id) {
+  static_cast<void>(driver.GetDeviceState(id));
+  std::this_thread::sleep_for(kReaderTurn);
+  context.RunPosted();
+  return driver.GetDeviceState(id);
+}
 
 struct Fixture {
   Fixture() {
@@ -242,7 +244,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad read returns the state of the poll it 
 
   REQUIRE(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
   std::this_thread::sleep_for(kJoystickPollGap);
-  auto after = ReadState(*driver, id);
+  auto after = ReadState(*driver, context, id);
   REQUIRE(after.has_value());
   CHECK((after->buttons & rex::hid::kPadA) != 0);
 
@@ -284,7 +286,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a press and release between two reads is a p
   SDL_UpdateJoysticks();
   REQUIRE(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, false));
   std::this_thread::sleep_for(kJoystickPollGap);
-  auto after = ReadState(*driver, id);
+  auto after = ReadState(*driver, context, id);
   REQUIRE(after.has_value());
   CHECK((after->buttons & rex::hid::kPadA) == 0);
   CHECK(driver->TakeDevicePresses(id) == rex::hid::kPadA);
@@ -335,8 +337,7 @@ std::vector<rex::hid::PadDevice> Pads(rex::hid::IInputDriver& driver, TrackingCo
 
 }  // namespace
 
-REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad announced twice leaves with one removal",
-                     "[hid][sdl3]") {
+REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad announced twice leaves with one removal", "[hid][sdl3]") {
   auto driver = Create();
   REQUIRE(driver);
   TrackingContext context;
@@ -360,8 +361,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad announced twice leaves with one remova
 }
 
 // A Bluetooth pad that comes back can be added, removed and added again before the driver looks.
-REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad re-added within one batch ends up open",
-                     "[hid][sdl3]") {
+REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad re-added within one batch ends up open", "[hid][sdl3]") {
   auto driver = Create();
   REQUIRE(driver);
   TrackingContext context;
