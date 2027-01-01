@@ -395,3 +395,30 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a remapped pad's capabilities are read again
   }));
   driver->Shutdown();
 }
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad that has said nothing has no reads counted at first",
+                     "[hid][sdl3]") {
+  VirtualPad pad;
+  Start();
+  REQUIRE(FindPad());
+  // Reads that bring nothing, for less than the settling time.
+  const auto quiet_until = Clock::now() + std::chrono::milliseconds(100);
+  while (Clock::now() < quiet_until) {
+    CHECK(driver->ReadDevice(id)->number == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  // The first report ends it at once.
+  REQUIRE(SDL_SetJoystickVirtualAxis(pad.stick, SDL_GAMEPAD_AXIS_LEFTX, 18000));
+  CHECK(WaitFor([this] { return driver->ReadDevice(id)->number.value_or(0) > 0; }));
+  CHECK(driver->ReadDevice(id)->state.thumb_lx == 18000);
+  driver->Shutdown();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 a silent pad's reads are counted after the settling time",
+                     "[hid][sdl3]") {
+  VirtualPad pad;
+  Start();
+  REQUIRE(FindPad());
+  CHECK(WaitFor([this] { return driver->ReadDevice(id)->number.value_or(0) >= 4; }));
+  driver->Shutdown();
+}

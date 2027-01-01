@@ -57,6 +57,10 @@ constexpr size_t kMaxEventsBeforeFlush = 64;
 constexpr int kOpenRetries = 5;
 // A trigger below this is let go, as the input system's own threshold has it.
 constexpr u8 kTriggerLetGo = 30;
+// SDL starts the sticks of some pads at zero until their first report, and cannot say that it has
+// had none. A pad that opens centred with nothing down and sends nothing therefore has no reads
+// counted for this long. The limit: a pad whose first report takes longer has its zeros counted.
+constexpr u64 kSettleNs = 250'000'000;
 constexpr u64 kOpenRetryMs = 1000;
 // How long a call waits for the read it asked for, when the reader was free: a healthy pad is read
 // in far less, so the call returns what that read found. A reader that takes longer is not waited for.
@@ -284,7 +288,9 @@ struct SDL3InputDriver::State {
     PadState state;
     u16 presses = 0;
     i32 xinput_slot = -1;
-    u64 reads = 0;  // device reads since the open
+    u64 reads = 0;  // device reads since the open, once its levels can be believed
+    u64 opened_ns = 0;
+    bool reported = false;  // SDL has had something from the device
     PadOpening opening;
   };
 
@@ -533,6 +539,10 @@ bool SDL3InputDriver::State::OpenLocked(SDL_JoystickID instance) {
   }
   controller.opening = {controller.state.buttons, controller.state.left_trigger,
                         controller.state.right_trigger};
+  controller.opened_ns = SDL_GetTicksNS();
+  controller.reported = controller.state.buttons != 0 || controller.state.thumb_lx != 0 ||
+                        controller.state.thumb_rx != 0 || SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY) != 0 ||
+                        SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTY) != 0;
   controllers.push_back(controller);
   devices_dirty = true;
   return true;
@@ -552,6 +562,7 @@ void SDL3InputDriver::State::OnGamepadRemovedLocked(const SDL_Event& event) {
 
 void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
   if (Controller* controller = FindByInstance(event.gaxis.which)) {
+    controller->reported = true;
     SetAxis(controller->state, event.gaxis.axis, event.gaxis.value);
     if (controller->state.left_trigger < kTriggerLetGo) {
       controller->opening.left_trigger = 0;
@@ -568,6 +579,7 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
     return;
   }
   const u16 bit = kButtonLookup[event.gbutton.button];
+  controller->reported = true;
   if (event.gbutton.down) {
     controller->state.buttons = static_cast<u16>(controller->state.buttons | bit);
     controller->presses = static_cast<u16>(controller->presses | bit);
@@ -767,8 +779,10 @@ void SDL3InputDriver::State::Service(bool read, bool pumped, u64 since_ns) {
   if (running) {
     auto guard = DrainAndLock();
     if (read || pumped) {
+      const u64 now = SDL_GetTicksNS();
       for (Controller& controller : controllers) {
-        controller.reads += controller.id.value < opened_before ? 1 : 0;
+        const bool believed = controller.reported || now - controller.opened_ns >= kSettleNs;
+        controller.reads += believed && controller.id.value < opened_before ? 1 : 0;
       }
     }
     PublishLocked();
