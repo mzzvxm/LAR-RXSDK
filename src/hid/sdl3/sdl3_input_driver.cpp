@@ -252,6 +252,13 @@ constexpr std::array<u16, 21> kButtonLookup = {
 static_assert(SDL_GAMEPAD_BUTTON_SOUTH == 0);
 static_assert(SDL_GAMEPAD_BUTTON_DPAD_RIGHT == 14);
 
+// Stops the motors, then closes. The close alone leaves them running while anyone else holds the pad
+// open.
+void StopAndClose(SDL_Gamepad* gamepad) {
+  SDL_RumbleGamepad(gamepad, 0, 0, 0);
+  SDL_CloseGamepad(gamepad);
+}
+
 }  // namespace
 
 // Who touches SDL: one reader (a thread of the driver's own, or the UI thread where SDL's own update
@@ -278,6 +285,7 @@ struct SDL3InputDriver::State {
     u64 reads = 0;
     u16 held_since_open = 0;
     std::optional<PadVibration> wanted_vibration;  // not yet handed to SDL
+    u64 vibration_number = 0;                      // counts the requests
     bool vibration_refused = false;                // SDL's answer to the last one it was given
   };
 
@@ -409,7 +417,7 @@ void SDL3InputDriver::State::ReconcileLocked() {
     }
     REXHID_INFO("SDL: closing a gamepad that is no longer connected");
     devices_dirty = true;
-    SDL_CloseGamepad(controller.sdl);
+    StopAndClose(controller.sdl);
     return true;
   });
   bool failed = false;
@@ -520,7 +528,7 @@ void SDL3InputDriver::State::OnGamepadRemovedLocked(const SDL_Event& event) {
     return;
   }
   REXHID_INFO("SDL GamepadRemoved: instance {}", event.gdevice.which);
-  SDL_CloseGamepad(controller->sdl);
+  StopAndClose(controller->sdl);
   controllers.erase(controllers.begin() + (controller - controllers.data()));
   devices_dirty = true;
 }
@@ -641,6 +649,7 @@ void SDL3InputDriver::State::PublishLocked() {
         if (old.device.id == pad.device.id) {
           pad.presses = old.presses;
           pad.wanted_vibration = old.wanted_vibration;
+          pad.vibration_number = old.vibration_number;
           pad.vibration_refused = old.vibration_refused;
         }
       }
@@ -664,31 +673,47 @@ void SDL3InputDriver::State::PublishLocked() {
 }
 
 void SDL3InputDriver::State::VibrateRequested() {
-  std::vector<std::pair<PadDeviceID, PadVibration>> wanted;
+  std::vector<PadDeviceID> wanted;
   {
     std::lock_guard<std::mutex> guard(published_mutex);
-    for (Published& pad : published) {
+    for (const Published& pad : published) {
       if (pad.wanted_vibration) {
-        wanted.emplace_back(pad.device.id, *pad.wanted_vibration);
-        pad.wanted_vibration.reset();
+        wanted.push_back(pad.device.id);
       }
     }
   }
-  for (const auto& [id, vibration] : wanted) {
-    bool refused = false;
+  for (const PadDeviceID id : wanted) {
+    std::lock_guard<std::mutex> guard(mutex);
+    const Controller* controller = FindByID(id);
+    if (!controller) {
+      continue;
+    }
+    // Looked up just before the call: one pad's device can hold it while a newer request arrives
+    // for another.
+    PadVibration vibration;
+    u64 number = 0;
     {
-      std::lock_guard<std::mutex> guard(mutex);
-      const Controller* controller = FindByID(id);
-      if (!controller) {
+      std::lock_guard<std::mutex> published_guard(published_mutex);
+      const auto pad = std::ranges::find(published, id,
+                                         [](const Published& entry) { return entry.device.id; });
+      if (pad == published.end() || !pad->wanted_vibration) {
         continue;
       }
-      refused = !SDL_RumbleGamepad(controller->sdl, vibration.left_motor, vibration.right_motor,
-                                   kRumbleDurationMs);
+      vibration = *pad->wanted_vibration;
+      number = pad->vibration_number;
     }
-    std::lock_guard<std::mutex> guard(published_mutex);
+    const bool refused = !SDL_RumbleGamepad(controller->sdl, vibration.left_motor,
+                                            vibration.right_motor, kRumbleDurationMs);
+    std::lock_guard<std::mutex> published_guard(published_mutex);
     for (Published& pad : published) {
-      if (pad.device.id == id) {
-        pad.vibration_refused = refused;
+      if (pad.device.id != id) {
+        continue;
+      }
+      pad.vibration_refused = refused;
+      // A stop that SDL did not take is kept, to be tried at the next turn.
+      const bool motors_off = vibration.left_motor == 0 && vibration.right_motor == 0;
+      if (pad.vibration_number == number && !(motors_off && refused)) {
+        pad.wanted_vibration.reset();
       }
     }
   }
@@ -810,7 +835,7 @@ void SDL3InputDriver::State::ReaderMain() {
   {
     std::lock_guard<std::mutex> guard(mutex);
     for (Controller& controller : controllers) {
-      SDL_CloseGamepad(controller.sdl);
+      StopAndClose(controller.sdl);
     }
     controllers.clear();
   }
@@ -969,7 +994,7 @@ void SDL3InputDriver::Shutdown() {
     {
       std::lock_guard<std::mutex> guard(state->mutex);
       for (State::Controller& controller : state->controllers) {
-        SDL_CloseGamepad(controller.sdl);
+        StopAndClose(controller.sdl);
       }
       state->controllers.clear();
     }
@@ -1082,6 +1107,7 @@ Result<void> SDL3InputDriver::SetDeviceVibration(PadDeviceID id, const PadVibrat
     for (State::Published& pad : state_->published) {
       if (pad.device.id == id) {
         pad.wanted_vibration = vibration;
+        ++pad.vibration_number;
         refused = pad.vibration_refused;
         found = true;
       }

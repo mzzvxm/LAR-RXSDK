@@ -8,6 +8,7 @@
 
 #include "rex_test.h"
 
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <thread>
@@ -32,6 +33,53 @@ using Clock = std::chrono::steady_clock;
 
 constexpr const char* kPadName = "ReXGlue reader test pad";
 
+/** What the virtual pad was last told, and whether it is answering. */
+struct Device {
+  std::atomic<u32> motors{0};  // low motor << 16 | high motor
+  std::atomic<int> refuse_stops{0};
+  std::atomic<bool> stop_answering{false};
+  std::atomic<bool> answer_again{false};
+  std::atomic<bool> waiting{false};
+
+  static bool SDLCALL Rumble(void* userdata, Uint16 low, Uint16 high) {
+    auto* device = static_cast<Device*>(userdata);
+    if (low == 0 && high == 0 && device->refuse_stops > 0) {
+      --device->refuse_stops;
+      return false;
+    }
+    device->motors = (u32{low} << 16) | high;
+    return true;
+  }
+
+  static void SDLCALL Update(void* userdata) {
+    auto* device = static_cast<Device*>(userdata);
+    if (!device->stop_answering.exchange(false)) {
+      return;
+    }
+    device->waiting = true;
+    const auto until = Clock::now() + std::chrono::seconds(10);
+    while (!device->answer_again && Clock::now() < until) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    device->waiting = false;
+  }
+};
+
+// Static: a reader left behind by Shutdown may still be inside it.
+Device g_device;
+
+template <typename Condition>
+bool WaitFor(Condition&& condition) {
+  const auto until = Clock::now() + std::chrono::seconds(3);
+  while (!condition()) {
+    if (Clock::now() > until) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return true;
+}
+
 class Context final : public rex::IDriverContext {
  public:
   rex::ISettingsRegistry& GetSettingsRegistry() override { return REX_SETTINGS(); }
@@ -53,6 +101,13 @@ struct VirtualPad {
     desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
     desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
     desc.name = kPadName;
+    g_device.motors = 0;
+    g_device.refuse_stops = 0;
+    g_device.stop_answering = false;
+    g_device.answer_again = false;
+    desc.userdata = &g_device;
+    desc.Update = &Device::Update;
+    desc.Rumble = &Device::Rumble;
     instance = SDL_AttachVirtualJoystick(&desc);
     REQUIRE(instance != 0);
     stick = SDL_OpenJoystick(instance);
@@ -151,4 +206,51 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad is opened with what SDL already knows 
   std::this_thread::sleep_for(std::chrono::milliseconds(20));
   CHECK(driver->TakeDevicePresses(id) == rex::hid::kPadA);
   driver->Shutdown();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 Shutdown stops the motors of a pad others hold",
+                     "[hid][sdl3]") {
+  VirtualPad pad;
+  Start();
+  REQUIRE(FindPad());
+  REQUIRE(driver->SetDeviceVibration(id, {0x4000, 0x4000}).has_value());
+  REQUIRE(WaitFor([] { return g_device.motors != 0; }));
+  driver->Shutdown();
+  CHECK(g_device.motors == 0);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 a stop the pad refused is tried again", "[hid][sdl3]") {
+  VirtualPad pad;
+  Start();
+  REQUIRE(FindPad());
+  REQUIRE(driver->SetDeviceVibration(id, {0x4000, 0x4000}).has_value());
+  REQUIRE(WaitFor([] { return g_device.motors != 0; }));
+  g_device.refuse_stops = 1;
+  static_cast<void>(driver->SetDeviceVibration(id, {}));
+  CHECK(WaitFor([this] {
+    static_cast<void>(driver->GetDeviceState(id));
+    return g_device.motors == 0;
+  }));
+  driver->Shutdown();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 a stop asked while the pad does not answer still reaches it",
+                     "[hid][sdl3][stalled]") {
+  VirtualPad pad;
+  Start();
+  REQUIRE(FindPad());
+  REQUIRE(driver->SetDeviceVibration(id, {0x4000, 0x4000}).has_value());
+  REQUIRE(WaitFor([] { return g_device.motors != 0; }));
+  g_device.stop_answering = true;
+  REQUIRE(WaitFor([this] {
+    static_cast<void>(driver->GetDeviceRevision());
+    return g_device.waiting.load();
+  }));
+  static_cast<void>(driver->SetDeviceVibration(id, {}));
+  driver->Shutdown();
+  driver.reset();
+  g_device.answer_again = true;
+  CHECK(WaitFor([] { return g_device.motors == 0; }));
+  // The reader left behind finishes before the pad goes.
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
 }
