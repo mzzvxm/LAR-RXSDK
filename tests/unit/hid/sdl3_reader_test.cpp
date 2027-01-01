@@ -47,11 +47,15 @@ struct Device {
   std::atomic<bool> waiting{false};
 
   std::function<void()> on_running;  // called once, from the first request that runs the motors
+  std::function<void()> every_running;
 
   static bool SDLCALL Rumble(void* userdata, Uint16 low, Uint16 high) {
     auto* device = static_cast<Device*>(userdata);
     if ((low != 0 || high != 0) && device->on_running) {
       std::exchange(device->on_running, nullptr)();
+    }
+    if ((low != 0 || high != 0) && device->every_running) {
+      device->every_running();
     }
     if (low == 0 && high == 0 && device->refuse_stops > 0) {
       --device->refuse_stops;
@@ -99,7 +103,12 @@ class Context final : public rex::IDriverContext {
     fn();
     return rex::Ok();
   }
+  // As the app's context does, work posted by the UI thread itself runs at once.
   void PostToUIThread(rex::MoveOnlyFunction<void()> fn) override {
+    if (ui_thread.load() == std::this_thread::get_id()) {
+      fn();
+      return;
+    }
     std::lock_guard lock(mutex);
     posted.push_back(std::move(fn));
   }
@@ -110,12 +119,15 @@ class Context final : public rex::IDriverContext {
       std::lock_guard lock(mutex);
       run.swap(posted);
     }
+    ui_thread = std::this_thread::get_id();
     for (auto& fn : run) {
       fn();
     }
+    ui_thread = std::thread::id{};
     return run.size();
   }
 
+  std::atomic<std::thread::id> ui_thread{};
   std::mutex mutex;
   std::vector<rex::MoveOnlyFunction<void()>> posted;
 };
@@ -141,6 +153,7 @@ struct VirtualPad {
     g_device.motors = 0;
     g_device.refuse_stops = 0;
     g_device.starts = 0;
+    g_device.every_running = nullptr;
     g_device.stop_answering = false;
     g_device.answer_again = false;
     desc.userdata = &g_device;
@@ -456,5 +469,47 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a start waiting for SDL is not sent after a 
   SDL_UnlockJoysticks();
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
   CHECK(g_device.starts == 0);
+  driver->Shutdown();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 a turn the UI thread has not started yet counts as a read",
+                     "[hid][sdl3]") {
+  const ReadByEventLoop by_event_loop;
+  VirtualPad pad;
+  Start();
+  REQUIRE(FindPad());
+  context.RunPosted();
+  static_cast<void>(driver->GetDeviceRevision());  // asks for a turn
+  // The UI thread is held up before it gets to it.
+  std::this_thread::sleep_for(std::chrono::milliseconds(700));
+  const auto sample = driver->ReadDevice(id);
+  REQUIRE(sample.has_value());
+  CHECK_FALSE(sample->available);
+  context.RunPosted();
+  CHECK(driver->ReadDevice(id)->available);
+  driver->Shutdown();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 requests during the UI thread's turn do not keep it busy",
+                     "[hid][sdl3]") {
+  const ReadByEventLoop by_event_loop;
+  VirtualPad pad;
+  Start();
+  REQUIRE(FindPad());
+  context.RunPosted();
+  int asked = 0;
+  // The title asks for something else during every write.
+  g_device.every_running = [this, &asked] {
+    if (++asked < 20) {
+      std::thread([this, &asked] {
+        const u16 speed = static_cast<u16>(0x4000 + asked * 0x100);
+        static_cast<void>(driver->SetDeviceVibration(id, {speed, speed}));
+      }).join();
+    }
+  };
+  static_cast<void>(driver->SetDeviceVibration(id, {0x4000, 0x4000}));
+  context.RunPosted();
+  CHECK(g_device.starts == 2);
+  g_device.every_running = nullptr;
   driver->Shutdown();
 }

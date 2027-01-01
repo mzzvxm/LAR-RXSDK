@@ -387,9 +387,10 @@ struct SDL3InputDriver::State {
   static PadDevice DescribeLocked(const Controller& controller);
   static PadCapabilities CapabilitiesLocked(const Controller& controller);
   void PublishLocked();
-  void Service(bool read, bool pumped = false, u64 since_ns = 0);
+  void Service(bool read, bool pumped = false);
   void VibrateRequested();
   void Refresh(const std::shared_ptr<State>& self, bool must_run = false);
+  void PumpTurn();
   void Ask(bool read);
   bool Stalled() const;
   void ReaderMain();
@@ -779,8 +780,10 @@ void SDL3InputDriver::State::VibrateRequested() {
 }
 
 // One turn of the reader: everything that can wait for a device happens here.
-void SDL3InputDriver::State::Service(bool read, bool pumped, u64 since_ns) {
-  const u64 began = since_ns != 0 ? since_ns : SDL_GetTicksNS() + 1;
+void SDL3InputDriver::State::Service(bool read, bool pumped) {
+  // On the UI thread's path the clock has run since the turn was asked for.
+  const u64 since = busy_since_ns.load();
+  const u64 began = since != 0 ? since : SDL_GetTicksNS() + 1;
   busy_since_ns = began;
   VibrateRequested();
   // Any thread may call this: SDL_joystick.h documents it (\threadsafety) and it takes SDL's
@@ -853,26 +856,30 @@ void SDL3InputDriver::State::Refresh(const std::shared_ptr<State>& self, bool mu
       pump_again = true;
     }
     if (!pump_queued.exchange(true)) {
-      context->PostToUIThread([self] {
-        self->pump_again = false;
-        if (self->running && self->events_up) {
-          // SDL reads the devices inside the pump, so the read under way begins here.
-          const u64 began = SDL_GetTicksNS() + 1;
-          self->busy_since_ns = began;
-          SDL_PumpEvents();
-          self->Service(false, true, began);
-        }
-        self->pump_queued = false;
-        if (self->pump_again.exchange(false)) {
-          self->Refresh(self);
-        }
-      });
+      // Timed from here: SDL's own pump on the UI thread also reads the devices, and this turn
+      // waits behind one that is stuck.
+      busy_since_ns = SDL_GetTicksNS() + 1;
+      context->PostToUIThread([self] { self->PumpTurn(); });
     }
     return;
   }
   if (running && gamepad_up &&
       update_gate.TryBegin(SDL_GetTicksNS() + 1, JoystickUpdateGate::kGuestMinGapNs)) {
     Ask(true);
+  }
+}
+
+void SDL3InputDriver::State::PumpTurn() {
+  pump_again = false;
+  if (running && events_up) {
+    SDL_PumpEvents();
+    Service(false, true);
+  }
+  pump_queued = false;
+  // A request for the motors that came during the turn may have nothing else to send it, as from a
+  // paused title. One more look covers it; whatever comes from now on asks for a turn of its own.
+  if (pump_again.exchange(false) && running && events_up) {
+    VibrateRequested();
   }
 }
 
