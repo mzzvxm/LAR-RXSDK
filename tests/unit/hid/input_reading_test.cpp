@@ -181,3 +181,28 @@ REX_TEST_CASE("what a pad held when opened is ignored until it is let go", "[hid
     CHECK(input.GetState(0)->state.right_trigger == 255);
   });
 }
+
+REX_TEST_CASE("a pad that cannot be read leaves the other pads their keystrokes", "[hid]") {
+  Run(
+      "fake_a",
+      [](rex::hid::IInputSystem& input) {
+        using rex::test_input::Buttons;
+        const auto next = [&input] {
+          const auto key = input.GetKeystroke(0, rex::hid::KeystrokeSource::kPad);
+          return key.has_value() ? static_cast<int>(key->flags) : 0;
+        };
+        g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
+        g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+        g_fake[0].states[2] = Buttons(0);
+        ++g_fake[0].revision;
+        CHECK(next() != 0);  // A down
+        g_fake[0].unavailable = {1};
+        CHECK(next() == 0);  // no key up for the pad that cannot be read
+        g_fake[0].states[2] = Buttons(rex::hid::kPadB);
+        CHECK(next() != 0);  // B down from the other pad
+        g_fake[0].states[2] = Buttons(0);
+        CHECK(next() != 0);  // and up
+        CHECK(next() == 0);
+      },
+      /*shared=*/true);
+}

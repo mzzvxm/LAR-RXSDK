@@ -131,6 +131,7 @@ struct Device {
   bool synthetic = false; /**< Keyboard and mouse and the idle pad take no ordinal. */
   bool counts = true;     /**< Counts as a connected pad of its user. */
   u16 seen_buttons = 0;   /**< The last observed levels and consumed press edges. */
+  rex::hid::PadState last{}; /**< What it last added to its user's pad. */
   u32 ordinal = 0;
   TouchGate gate;
   bool said_ignored = false; /**< The log has said that something of it is kept out. */

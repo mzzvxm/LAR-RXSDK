@@ -85,8 +85,11 @@ struct InputSystem::State {
   std::array<detail::KeystrokeSynth, detail::kMaxUsers> synth;
   std::array<bool, detail::kMaxUsers> connected{};
   std::array<u16, detail::kMaxUsers> consumed{};
-  /** Whether the last read of a user found a pad that cannot be read, and what that pad held. */
-  std::array<bool, detail::kMaxUsers> unreadable{};
+  /**
+   * What the pads of a user that cannot be read last added, and the buttons seen on them. Keystrokes
+   * and consumed buttons count these as still there.
+   */
+  std::array<rex::hid::PadState, detail::kMaxUsers> unreadable_state{};
   std::array<u16, detail::kMaxUsers> unreadable_held{};
   std::array<u16, detail::kMaxUsers> presses{};
   std::array<u32, detail::kMaxUsers> packet{};
@@ -186,6 +189,7 @@ void InputSystem::State::RefreshDevicesLocked(std::vector<ConnectionEvent>& even
   for (detail::Device& device : seen) {
     if (const detail::Device* old = FindDeviceLocked(device.key)) {
       device.seen_buttons = old->seen_buttons;
+      device.last = old->last;
       device.gate = old->gate;
       device.said_ignored = old->said_ignored;
       device.said_used = old->said_used;
@@ -275,7 +279,7 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
   }
   rex::hid::PadState merged;
   bool any = false;
-  unreadable[user] = false;
+  unreadable_state[user] = {};
   unreadable_held[user] = 0;
   for (const detail::DeviceKey& key : users[user]) {
     auto sample = sources[key.source]->ReadDevice(key.id);
@@ -287,9 +291,9 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
     if (!sample->available) {
       // A neutral pad for the title. Its gate and the buttons seen on it stay as they are, so what
       // is still held when it can be read again is neither new nor at rest.
-      unreadable[user] = true;
       if (device != nullptr) {
         unreadable_held[user] |= device->seen_buttons;
+        detail::MergeInto(unreadable_state[user], device->last);
       }
       if (!any) {
         merged = {};
@@ -341,6 +345,9 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
       *state = rex::hid::PadState{};
     }
     active.Observe(user, key, *state);
+    if (device != nullptr) {
+      device->last = *state;
+    }
     u16 pressed = sources[key.source]->TakeDevicePresses(key.id);
     if (device != nullptr) {
       if (gate_buttons) {
@@ -642,9 +649,22 @@ Result<rex::hid::PadKeystroke> InputSystem::GetKeystroke(u32 user, KeystrokeSour
         }
         if (!result && HasFlags(sources, KeystrokeSource::kPad)) {
           auto reading = state.ReadUserLocked(candidate);
-          // A pad that cannot be read has not let go of anything: no key comes up for it.
-          if (reading && !state.unreadable[candidate]) {
-            result = state.synth[candidate].Next(reading->state, Clock::GetGuestUptimeMillis());
+          if (reading) {
+            // A pad that cannot be read has not let go of anything: for the keys, what it last held
+            // stays beside what the other pads of the user do now.
+            rex::hid::PadState keys = reading->state;
+            rex::hid::PadState kept = state.unreadable_state[candidate];
+            if (state.ui_blocks.load() > 0) {
+              kept = {};
+            }
+            kept.buttons = static_cast<u16>(kept.buttons & ~state.consumed[candidate]);
+            if (!settings_.guide_button.Get()) {
+              kept.buttons = static_cast<u16>(kept.buttons & ~rex::hid::kPadGuide);
+            }
+            detail::ApplyDeadzones(kept, settings_.left_stick_deadzone.Get(),
+                                   settings_.right_stick_deadzone.Get());
+            detail::MergeInto(keys, kept);
+            result = state.synth[candidate].Next(keys, Clock::GetGuestUptimeMillis());
           }
         }
         if (result) {
