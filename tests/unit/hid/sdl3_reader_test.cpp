@@ -10,6 +10,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
+#include <mutex>
+#include <utility>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -41,8 +44,13 @@ struct Device {
   std::atomic<bool> answer_again{false};
   std::atomic<bool> waiting{false};
 
+  std::function<void()> on_running;  // called once, from the first request that runs the motors
+
   static bool SDLCALL Rumble(void* userdata, Uint16 low, Uint16 high) {
     auto* device = static_cast<Device*>(userdata);
+    if ((low != 0 || high != 0) && device->on_running) {
+      std::exchange(device->on_running, nullptr)();
+    }
     if (low == 0 && high == 0 && device->refuse_stops > 0) {
       --device->refuse_stops;
       return false;
@@ -88,7 +96,33 @@ class Context final : public rex::IDriverContext {
     fn();
     return rex::Ok();
   }
-  void PostToUIThread(rex::MoveOnlyFunction<void()>) override {}
+  void PostToUIThread(rex::MoveOnlyFunction<void()> fn) override {
+    std::lock_guard lock(mutex);
+    posted.push_back(std::move(fn));
+  }
+
+  size_t RunPosted() {
+    std::vector<rex::MoveOnlyFunction<void()>> run;
+    {
+      std::lock_guard lock(mutex);
+      run.swap(posted);
+    }
+    for (auto& fn : run) {
+      fn();
+    }
+    return run.size();
+  }
+
+  std::mutex mutex;
+  std::vector<rex::MoveOnlyFunction<void()>> posted;
+};
+
+/** Leaves the reading of pads to SDL's event loop, as on macOS, while it lasts. */
+struct ReadByEventLoop {
+  ReadByEventLoop() {
+    SDL_SetHintWithPriority(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "1", SDL_HINT_OVERRIDE);
+  }
+  ~ReadByEventLoop() { SDL_ResetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS); }
 };
 
 /** A virtual pad, opened by the test as well, so the driver's close is not the last one. */
@@ -145,6 +179,7 @@ struct Fixture {
     const auto until = Clock::now() + std::chrono::seconds(2);
     while (Clock::now() < until) {
       static_cast<void>(driver->GetDeviceRevision());
+      context.RunPosted();
       std::vector<rex::hid::PadDevice> devices;
       driver->EnumerateDevices(devices);
       for (const rex::hid::PadDevice& device : devices) {
@@ -253,4 +288,41 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a stop asked while the pad does not answer s
   CHECK(WaitFor([] { return g_device.motors == 0; }));
   // The reader left behind finishes before the pad goes.
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
+}
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 a stop asked during the UI thread's turn gets a turn of its own",
+                     "[hid][sdl3]") {
+  const ReadByEventLoop by_event_loop;
+  VirtualPad pad;
+  Start();
+  REQUIRE(FindPad());
+  context.RunPosted();
+  g_device.on_running = [this] { static_cast<void>(driver->SetDeviceVibration(id, {})); };
+  REQUIRE(driver->SetDeviceVibration(id, {0x4000, 0x4000}).has_value());
+  REQUIRE(context.RunPosted() == 1);
+  // The title is paused: nothing else asks.
+  context.RunPosted();
+  CHECK(g_device.motors == 0);
+  driver->Shutdown();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 a pump stuck in a device makes the pads unreadable",
+                     "[hid][sdl3][stalled]") {
+  const ReadByEventLoop by_event_loop;
+  VirtualPad pad;
+  Start();
+  REQUIRE(FindPad());
+  context.RunPosted();
+  g_device.stop_answering = true;
+  static_cast<void>(driver->GetDeviceRevision());
+  std::thread ui([this] { context.RunPosted(); });
+  const bool waiting = WaitFor([] { return g_device.waiting.load(); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(700));
+  const auto sample = driver->ReadDevice(id);
+  g_device.answer_again = true;
+  ui.join();
+  REQUIRE(waiting);
+  REQUIRE(sample.has_value());
+  CHECK_FALSE(sample->available);
+  driver->Shutdown();
 }

@@ -293,6 +293,7 @@ struct SDL3InputDriver::State {
   std::atomic<u64> revision{1};
   std::atomic<bool> running{false};
   std::atomic<bool> pump_queued{false};
+  std::atomic<bool> pump_again{false};  // something arrived that the queued pump may have passed
   std::atomic<size_t> unflushed{0};
 
   std::mutex event_mutex;
@@ -348,9 +349,9 @@ struct SDL3InputDriver::State {
   static PadDevice DescribeLocked(const Controller& controller);
   static PadCapabilities CapabilitiesLocked(const Controller& controller);
   void PublishLocked();
-  void Service(bool read, bool pumped = false);
+  void Service(bool read, bool pumped = false, u64 since_ns = 0);
   void VibrateRequested();
-  void Refresh(const std::shared_ptr<State>& self);
+  void Refresh(const std::shared_ptr<State>& self, bool must_run = false);
   void Ask(bool read);
   bool Stalled() const;
   void ReaderMain();
@@ -720,8 +721,8 @@ void SDL3InputDriver::State::VibrateRequested() {
 }
 
 // One turn of the reader: everything that can wait for a device happens here.
-void SDL3InputDriver::State::Service(bool read, bool pumped) {
-  const u64 began = SDL_GetTicksNS() + 1;
+void SDL3InputDriver::State::Service(bool read, bool pumped, u64 since_ns) {
+  const u64 began = since_ns != 0 ? since_ns : SDL_GetTicksNS() + 1;
   busy_since_ns = began;
   VibrateRequested();
   // Any thread may call this: SDL_joystick.h documents it (\threadsafety) and it takes SDL's
@@ -780,17 +781,31 @@ void SDL3InputDriver::State::Ask(bool read) {
 
 // Brings the pads up to date before a call reads them, without ever waiting on a device: by the
 // driver's reader when SDL's own update is off (on_demand), on the UI thread otherwise.
-void SDL3InputDriver::State::Refresh(const std::shared_ptr<State>& self) {
+void SDL3InputDriver::State::Refresh(const std::shared_ptr<State>& self, bool must_run) {
   if (!on_demand) {
     // The input system calls drivers while holding its state mutex. Queue the fallback pump so
     // this call can't wait for a UI thread that is itself reading input.
-    if (running && events_up && !pump_queued.exchange(true)) {
+    if (!running || !events_up) {
+      return;
+    }
+    // Set before the look at pump_queued, so the pump under way cannot end without seeing it.
+    if (must_run) {
+      pump_again = true;
+    }
+    if (!pump_queued.exchange(true)) {
       context->PostToUIThread([self] {
+        self->pump_again = false;
         if (self->running && self->events_up) {
+          // SDL reads the devices inside the pump, so the read under way begins here.
+          const u64 began = SDL_GetTicksNS() + 1;
+          self->busy_since_ns = began;
           SDL_PumpEvents();
-          self->Service(false, true);
+          self->Service(false, true, began);
         }
         self->pump_queued = false;
+        if (self->pump_again.exchange(false)) {
+          self->Refresh(self);
+        }
       });
     }
     return;
@@ -1119,7 +1134,7 @@ Result<void> SDL3InputDriver::SetDeviceVibration(PadDeviceID id, const PadVibrat
   if (state_->on_demand) {
     state_->Ask(false);
   } else {
-    state_->Refresh(state_);
+    state_->Refresh(state_, true);
   }
   if (refused) {
     return Err(ErrorCategory::kPlatform, "the pad refused the vibration");
