@@ -50,6 +50,16 @@ namespace {
 constexpr auto kJoystickPollGap =
     std::chrono::nanoseconds(rex::hid::sdl3::JoystickUpdateGate::kGuestMinGapNs);
 
+// The driver's reader usually answers within the call that asks. On a busy PC it may answer after
+// it, so the tests give it a moment and ask again.
+constexpr auto kReaderTurn = std::chrono::milliseconds(20);
+
+auto ReadState(rex::hid::IInputDriver& driver, rex::hid::PadDeviceID id) {
+  static_cast<void>(driver.GetDeviceState(id));
+  std::this_thread::sleep_for(kReaderTurn);
+  return driver.GetDeviceState(id);
+}
+
 class TrackingContext final : public rex::IDriverContext {
  public:
   rex::ISettingsRegistry& GetSettingsRegistry() override { return REX_SETTINGS(); }
@@ -101,7 +111,8 @@ struct Fixture {
 rex::hid::PadDeviceID FindAddedPad(rex::hid::IInputDriver& driver, TrackingContext& context,
                                    const std::vector<rex::hid::PadDevice>& connected) {
   std::vector<rex::hid::PadDevice> devices;
-  for (int attempt = 0; attempt < 10; ++attempt) {
+  for (int attempt = 0; attempt < 100; ++attempt) {
+    std::this_thread::sleep_for(kReaderTurn);
     context.RunPosted();
     driver.EnumerateDevices(devices);
     for (const rex::hid::PadDevice& device : devices) {
@@ -231,7 +242,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad read returns the state of the poll it 
 
   REQUIRE(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
   std::this_thread::sleep_for(kJoystickPollGap);
-  auto after = driver->GetDeviceState(id);
+  auto after = ReadState(*driver, id);
   REQUIRE(after.has_value());
   CHECK((after->buttons & rex::hid::kPadA) != 0);
 
@@ -273,7 +284,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a press and release between two reads is a p
   SDL_UpdateJoysticks();
   REQUIRE(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, false));
   std::this_thread::sleep_for(kJoystickPollGap);
-  auto after = driver->GetDeviceState(id);
+  auto after = ReadState(*driver, id);
   REQUIRE(after.has_value());
   CHECK((after->buttons & rex::hid::kPadA) == 0);
   CHECK(driver->TakeDevicePresses(id) == rex::hid::kPadA);
@@ -315,6 +326,8 @@ void PushAdded(SDL_JoystickID instance) {
 std::vector<rex::hid::PadDevice> Pads(rex::hid::IInputDriver& driver, TrackingContext& context) {
   context.RunPosted();
   driver.GetDeviceRevision();
+  std::this_thread::sleep_for(kReaderTurn);
+  context.RunPosted();
   std::vector<rex::hid::PadDevice> devices;
   driver.EnumerateDevices(devices);
   return devices;

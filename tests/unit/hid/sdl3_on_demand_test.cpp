@@ -141,7 +141,7 @@ bool FindVirtualPad(rex::hid::IInputDriver& driver, rex::hid::PadDevice& out) {
 
 /** Longer than the one millisecond the driver lets pass between two reads of the joysticks. */
 void LetTheReadGapPass() {
-  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
 }
 
 }  // namespace
@@ -168,6 +168,8 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 reads a pad from the title's calls and posts
     REQUIRE(pad.id != 0);
 
     // The arrival reached the driver without anyone pumping SDL's events.
+    static_cast<void>(driver->GetDeviceRevision());
+    LetTheReadGapPass();
     CHECK(driver->GetDeviceRevision() > before);
     rex::hid::PadDevice listed;
     REQUIRE(FindVirtualPad(*driver, listed));
@@ -175,11 +177,15 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 reads a pad from the title's calls and posts
     CHECK(driver->GetDeviceCapabilities(listed.id).has_value());
     REQUIRE(pad.SetSouth(true));
     LetTheReadGapPass();
+    static_cast<void>(driver->GetDeviceState(listed.id));
+    LetTheReadGapPass();
     auto pressed = driver->GetDeviceState(listed.id);
     REQUIRE(pressed.has_value());
     CHECK((pressed->buttons & rex::hid::kPadA) != 0);
 
     REQUIRE(pad.SetSouth(false));
+    LetTheReadGapPass();
+    static_cast<void>(driver->GetDeviceState(listed.id));
     LetTheReadGapPass();
     auto released = driver->GetDeviceState(listed.id);
     REQUIRE(released.has_value());
@@ -188,6 +194,8 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 reads a pad from the title's calls and posts
 
   // The removal is seen too, and the driver let go of the pad.
   rex::hid::PadDevice gone;
+  static_cast<void>(driver->GetDeviceRevision());
+  LetTheReadGapPass();
   CHECK_FALSE(FindVirtualPad(*driver, gone));
 
   // Not one function was handed to the UI thread for all of that.

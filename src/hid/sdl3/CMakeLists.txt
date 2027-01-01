@@ -9,4 +9,4 @@ set_target_properties(
 )
 rexglue_add_version_resource(rexhid-sdl3 DESCRIPTION "ReXGlue SDL3 gamepads")
 target_include_directories(rexhid-sdl3 PRIVATE ${REXGLUE_ROOT}/src)
-target_link_libraries(rexhid-sdl3 PRIVATE rexbase SDL3::SDL3)
+target_link_libraries(rexhid-sdl3 PRIVATE rexbase SDL3::SDL3 ${CMAKE_DL_LIBS})

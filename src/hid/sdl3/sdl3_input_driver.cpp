@@ -18,6 +18,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <system_error>
@@ -40,6 +41,12 @@
 
 #include "hid/sdl3/joystick_update_gate.h"
 
+#if REX_PLATFORM_WIN32
+#include "base/platform_win.h"
+#else
+#include <dlfcn.h>
+#endif
+
 namespace rex::hid::sdl3 {
 
 namespace {
@@ -49,6 +56,13 @@ constexpr size_t kMaxEventsBeforeFlush = 64;
 // A connected pad that would not open is tried again this many times, this far apart.
 constexpr int kOpenRetries = 5;
 constexpr u64 kOpenRetryMs = 1000;
+// How long a call waits for the read it asked for, when the reader was free: a healthy pad is read
+// in far less, so the call returns what that read found. A reader that takes longer is not waited for.
+constexpr u64 kFreshReadWaitNs = 500'000;
+// A read under way for this long means a device is not answering: the pads then report nothing held.
+constexpr u64 kStalledReadNs = 500'000'000;
+// How long Shutdown waits for the reader before it leaves it behind.
+constexpr auto kReaderExitWait = std::chrono::seconds(1);
 
 constexpr u8 kSubtypeGamepad = 0x01;
 constexpr u8 kSubtypeWheel = 0x02;
@@ -172,8 +186,26 @@ i32 GetXInputSlot([[maybe_unused]] SDL_Gamepad* gamepad) {
   return -1;
 }
 
+// Keeps this library, and SDL with it, mapped: a reader left inside a device call returns into them.
+void PinThisModule() {
+#if REX_PLATFORM_WIN32
+  HMODULE module = nullptr;
+  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                     reinterpret_cast<LPCWSTR>(&PinThisModule), &module);
+#else
+  Dl_info info{};
+  if (dladdr(reinterpret_cast<const void*>(&PinThisModule), &info) && info.dli_fname) {
+    dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);
+  }
+#endif
+}
+
 }  // namespace
 
+// Who touches SDL: one reader (a thread of the driver's own, or the UI thread where SDL's own update
+// is on) and the teardown. Every SDL joystick and gamepad call takes SDL's joystick lock, which SDL
+// holds while it looks for new devices, and a device can keep that search waiting for a minute or
+// more. The title's calls therefore only read what the reader last published.
 struct SDL3InputDriver::State {
   struct Controller {
     SDL_Gamepad* sdl = nullptr;
@@ -181,6 +213,16 @@ struct SDL3InputDriver::State {
     PadState state;
     u16 presses = 0;
     i32 xinput_slot = -1;
+  };
+
+  // One pad as the title's calls see it.
+  struct Published {
+    PadDevice device;
+    PadCapabilities caps;
+    PadState state;
+    u16 presses = 0;
+    std::optional<PadVibration> wanted_vibration;  // not yet handed to SDL
+    bool vibration_refused = false;                // SDL's answer to the last one it was given
   };
 
   IDriverContext* context = nullptr;
@@ -192,10 +234,11 @@ struct SDL3InputDriver::State {
   std::mutex event_mutex;
   std::vector<SDL_Event> pending;
 
-  std::mutex mutex;
+  std::mutex mutex;  // the reader's: held across SDL calls, never taken by the title's calls
   std::vector<Controller> controllers;
   u64 next_id = 1;
-  int open_retries = 0;  // left for the pads present now; guarded by mutex
+  bool devices_dirty = true;  // publish the list again; guarded by mutex
+  int open_retries = 0;       // left for the pads present now; guarded by mutex
   // Set when the controllers must be compared with SDL's list at the next drain.
   std::atomic<bool> reconcile_due{false};
   // SDL_GetTicks of the next try to open a pad that failed, 0 for none.
@@ -209,8 +252,21 @@ struct SDL3InputDriver::State {
   // once on the UI thread before the first pad can be opened.
   std::atomic<bool> on_demand{false};
   JoystickUpdateGate update_gate;
-  // Declared last: joined first when the state goes away.
-  std::jthread idle_update;
+
+  std::mutex published_mutex;  // never held across an SDL call
+  std::vector<Published> published;
+
+  std::mutex reader_mutex;
+  std::condition_variable reader_wake;
+  std::condition_variable reader_done;
+  u64 requested = 0;       // guarded by reader_mutex, as are the three below
+  bool read_wanted = false;
+  bool stop = false;
+  bool exited = false;
+  std::atomic<u64> served{0};
+  std::atomic<u64> busy_since_ns{0};  // when the read under way began, 0 for none
+  std::atomic<bool> stall_told{false};
+  std::thread reader;
 
   static bool EventWatch(void* userdata, SDL_Event* event);
   void HandleEvent(const SDL_Event& event);
@@ -225,9 +281,16 @@ struct SDL3InputDriver::State {
   void OnButtonLocked(const SDL_Event& event);
   Controller* FindByInstance(SDL_JoystickID instance);
   Controller* FindByID(PadDeviceID id);
-  void RefreshJoysticks(const std::shared_ptr<State>& self);
-  void StartIdleUpdate();
-  void StopIdleUpdate();
+  static PadDevice DescribeLocked(const Controller& controller);
+  static PadCapabilities CapabilitiesLocked(const Controller& controller);
+  void PublishLocked();
+  void Service(bool read);
+  void VibrateRequested();
+  void Refresh(const std::shared_ptr<State>& self);
+  void Ask(bool read);
+  bool Stalled() const;
+  void ReaderMain();
+  bool StopReader();
 };
 
 bool SDL3InputDriver::State::EventWatch(void* userdata, SDL_Event* event) {
@@ -252,10 +315,6 @@ void SDL3InputDriver::State::HandleEvent(const SDL_Event& event) {
     std::lock_guard<std::mutex> guard(event_mutex);
     pending.push_back(event);
   }
-  // After the push, so whoever sees the new revision also finds the event when it enumerates.
-  if (IsDeviceEvent(event.type)) {
-    ++revision;
-  }
 }
 
 std::unique_lock<std::mutex> SDL3InputDriver::State::DrainAndLock() {
@@ -272,6 +331,7 @@ std::unique_lock<std::mutex> SDL3InputDriver::State::DrainAndLock() {
   }
   if (devices_changed) {
     open_retries = kOpenRetries;
+    devices_dirty = true;
   }
   if (reconcile_due.exchange(false) || devices_changed) {
     ReconcileLocked();
@@ -287,11 +347,12 @@ void SDL3InputDriver::State::ReconcileLocked() {
   if (!gamepad_up) {
     return;
   }
-  std::erase_if(controllers, [](const Controller& controller) {
+  std::erase_if(controllers, [this](const Controller& controller) {
     if (SDL_GamepadConnected(controller.sdl)) {
       return false;
     }
     REXHID_INFO("SDL: closing a gamepad that is no longer connected");
+    devices_dirty = true;
     SDL_CloseGamepad(controller.sdl);
     return true;
   });
@@ -381,6 +442,7 @@ bool SDL3InputDriver::State::OpenLocked(SDL_JoystickID instance) {
     SDL_SetGamepadPlayerIndex(gamepad, free_index);
   }
   controllers.push_back(controller);
+  devices_dirty = true;
   return true;
 }
 
@@ -393,6 +455,7 @@ void SDL3InputDriver::State::OnGamepadRemovedLocked(const SDL_Event& event) {
   REXHID_INFO("SDL GamepadRemoved: instance {}", event.gdevice.which);
   SDL_CloseGamepad(controller->sdl);
   controllers.erase(controllers.begin() + (controller - controllers.data()));
+  devices_dirty = true;
 }
 
 void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
@@ -484,13 +547,184 @@ SDL3InputDriver::State::Controller* SDL3InputDriver::State::FindByID(PadDeviceID
   return nullptr;
 }
 
-// Brings the pads up to date before a call reads them: on the calling thread when SDL's own update
-// is off (on_demand), by the UI thread's SDL_PumpEvents otherwise. In the first case SDL pushes the
-// resulting events through HandleEvent, which only buffers them, and DrainAndLock applies them, so
-// the state read right after is current. SDL_UpdateJoysticks may be called from any thread: the
-// pinned SDL 3.4.22 documents it so in SDL_joystick.h (\threadsafety) and the function takes SDL's
-// joystick lock.
-void SDL3InputDriver::State::RefreshJoysticks(const std::shared_ptr<State>& self) {
+PadDevice SDL3InputDriver::State::DescribeLocked(const Controller& controller) {
+  SDL_Gamepad* sdl = controller.sdl;
+  PadDevice device;
+  device.id = controller.id;
+  const char* name = SDL_GetGamepadName(sdl);
+  device.name = name ? name : "";
+  device.info.type = ToPadType(SDL_GetGamepadType(sdl));
+  device.info.vendor = SDL_GetGamepadVendor(sdl);
+  device.info.product = SDL_GetGamepadProduct(sdl);
+  device.identity.xinput_slot = controller.xinput_slot;
+  device.identity.vendor = device.info.vendor;
+  device.identity.product = device.info.product;
+  const char* serial = SDL_GetGamepadSerial(sdl);
+  device.identity.serial = serial ? serial : "";
+  return device;
+}
+
+PadCapabilities SDL3InputDriver::State::CapabilitiesLocked(const Controller& controller) {
+  SDL_Gamepad* sdl = controller.sdl;
+  SDL_Joystick* joystick = SDL_GetGamepadJoystick(sdl);
+  u16 flags = 0;
+  if (SDL_GetJoystickConnectionState(joystick) == SDL_JOYSTICK_CONNECTION_WIRELESS) {
+    flags |= kCapsWireless;
+  } else {
+    const SDL_PowerState power = SDL_GetJoystickPowerInfo(joystick, nullptr);
+    if (power == SDL_POWERSTATE_ON_BATTERY || power == SDL_POWERSTATE_CHARGING ||
+        power == SDL_POWERSTATE_CHARGED) {
+      flags |= kCapsWireless;
+    }
+  }
+  static constexpr std::array<SDL_GamepadButton, 6> kNavButtons = {
+      SDL_GAMEPAD_BUTTON_START,     SDL_GAMEPAD_BUTTON_BACK,      SDL_GAMEPAD_BUTTON_DPAD_UP,
+      SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
+  };
+  for (SDL_GamepadButton button : kNavButtons) {
+    if (!SDL_GamepadHasButton(sdl, button)) {
+      flags |= kCapsNoNavigation;
+      break;
+    }
+  }
+
+  PadCapabilities caps;
+  caps.subtype = GamepadSubtype(sdl);
+  caps.flags = flags;
+  caps.supported.buttons = kSupportedButtons;
+  caps.supported.left_trigger = 0xFF;
+  caps.supported.right_trigger = 0xFF;
+  caps.supported.thumb_lx = static_cast<i16>(0xFFFFu);
+  caps.supported.thumb_ly = static_cast<i16>(0xFFFFu);
+  caps.supported.thumb_rx = static_cast<i16>(0xFFFFu);
+  caps.supported.thumb_ry = static_cast<i16>(0xFFFFu);
+  caps.motors.left_motor = 0xFFFF;
+  caps.motors.right_motor = 0xFFFF;
+  return caps;
+}
+
+// Copies what the controllers hold now to where the title's calls read it.
+void SDL3InputDriver::State::PublishLocked() {
+  const bool relist = std::exchange(devices_dirty, false);
+  std::vector<Published> list;
+  if (relist) {
+    list.reserve(controllers.size());
+    for (const Controller& controller : controllers) {
+      Published pad;
+      pad.device = DescribeLocked(controller);
+      pad.caps = CapabilitiesLocked(controller);
+      list.push_back(std::move(pad));
+    }
+  }
+  std::lock_guard<std::mutex> guard(published_mutex);
+  if (relist) {
+    for (Published& pad : list) {
+      for (const Published& old : published) {
+        if (old.device.id == pad.device.id) {
+          pad.presses = old.presses;
+          pad.wanted_vibration = old.wanted_vibration;
+          pad.vibration_refused = old.vibration_refused;
+        }
+      }
+    }
+    published.swap(list);
+  }
+  for (Controller& controller : controllers) {
+    for (Published& pad : published) {
+      if (pad.device.id == controller.id) {
+        pad.state = controller.state;
+        pad.presses = static_cast<u16>(pad.presses | std::exchange(controller.presses, u16{0}));
+      }
+    }
+  }
+  // After the list, so whoever sees the new revision also finds the pads when it enumerates.
+  if (relist) {
+    ++revision;
+  }
+}
+
+void SDL3InputDriver::State::VibrateRequested() {
+  std::vector<std::pair<PadDeviceID, PadVibration>> wanted;
+  {
+    std::lock_guard<std::mutex> guard(published_mutex);
+    for (Published& pad : published) {
+      if (pad.wanted_vibration) {
+        wanted.emplace_back(pad.device.id, *pad.wanted_vibration);
+        pad.wanted_vibration.reset();
+      }
+    }
+  }
+  for (const auto& [id, vibration] : wanted) {
+    bool refused = false;
+    {
+      std::lock_guard<std::mutex> guard(mutex);
+      const Controller* controller = FindByID(id);
+      if (!controller) {
+        continue;
+      }
+      refused = !SDL_RumbleGamepad(controller->sdl, vibration.left_motor, vibration.right_motor,
+                                   kRumbleDurationMs);
+    }
+    std::lock_guard<std::mutex> guard(published_mutex);
+    for (Published& pad : published) {
+      if (pad.device.id == id) {
+        pad.vibration_refused = refused;
+      }
+    }
+  }
+}
+
+// One turn of the reader: everything that can wait for a device happens here.
+void SDL3InputDriver::State::Service(bool read) {
+  const u64 began = SDL_GetTicksNS() + 1;
+  busy_since_ns = began;
+  VibrateRequested();
+  // Any thread may call this: SDL_joystick.h documents it (\threadsafety) and it takes SDL's
+  // joystick lock. The events it makes arrive through HandleEvent, which only buffers them.
+  if (read) {
+    SDL_UpdateJoysticks();
+  }
+  // A retry is due: the pads are matched against SDL's list again, which makes the try.
+  u64 retry_at = retry_at_ms.load(std::memory_order_relaxed);
+  if (retry_at != 0 && SDL_GetTicks() >= retry_at &&
+      retry_at_ms.compare_exchange_strong(retry_at, 0)) {
+    reconcile_due = true;
+  }
+  if (running) {
+    auto guard = DrainAndLock();
+    PublishLocked();
+  }
+  busy_since_ns = 0;
+  stall_told = false;
+  const u64 took_ms = (SDL_GetTicksNS() + 1 - began) / 1'000'000;
+  if (took_ms >= 1000 && running) {
+    REXHID_WARN("SDL: reading the controllers took {} ms", took_ms);
+  }
+}
+
+// Asks the reader for a turn. When it was free the caller waits a moment for the answer.
+void SDL3InputDriver::State::Ask(bool read) {
+  u64 ticket = 0;
+  bool free = false;
+  {
+    std::lock_guard<std::mutex> guard(reader_mutex);
+    free = served.load() == requested && busy_since_ns.load() == 0;
+    ticket = ++requested;
+    read_wanted |= read;
+  }
+  reader_wake.notify_one();
+  if (!read || !free) {
+    return;
+  }
+  const u64 until = SDL_GetTicksNS() + kFreshReadWaitNs;
+  while (served.load() < ticket && SDL_GetTicksNS() < until) {
+    std::this_thread::yield();
+  }
+}
+
+// Brings the pads up to date before a call reads them, without ever waiting on a device: by the
+// driver's reader when SDL's own update is off (on_demand), on the UI thread otherwise.
+void SDL3InputDriver::State::Refresh(const std::shared_ptr<State>& self) {
   if (!on_demand) {
     // The input system calls drivers while holding its state mutex. Queue the fallback pump so
     // this call can't wait for a UI thread that is itself reading input.
@@ -498,6 +732,7 @@ void SDL3InputDriver::State::RefreshJoysticks(const std::shared_ptr<State>& self
       context->PostToUIThread([self] {
         if (self->running && self->events_up) {
           SDL_PumpEvents();
+          self->Service(false);
         }
         self->pump_queued = false;
       });
@@ -506,41 +741,86 @@ void SDL3InputDriver::State::RefreshJoysticks(const std::shared_ptr<State>& self
   }
   if (running && gamepad_up &&
       update_gate.TryBegin(SDL_GetTicksNS() + 1, JoystickUpdateGate::kGuestMinGapNs)) {
-    SDL_UpdateJoysticks();
+    Ask(true);
   }
 }
 
-// Hot-plug needs somebody to read the joysticks while the guest is not asking: with no pad open
-// nothing reads a pad's state, and SDL only notices a new pad inside that read. Slower than the 3 s
-// SDL's own loop used with no pad open; while the guest reads pads every frame this finds a recent
-// read and does nothing. It also keeps arrival, removal and the rumble expiry running while the
-// window has no focus.
-void SDL3InputDriver::State::StartIdleUpdate() {
-  idle_update = std::jthread([this](const std::stop_token& stop) {
-    std::mutex idle_mutex;
-    std::condition_variable_any idle_wake;
-    std::unique_lock lock(idle_mutex);
-    while (!stop.stop_requested()) {
-      idle_wake.wait_for(lock, stop, std::chrono::milliseconds(JoystickUpdateGate::kIdleTimerMs),
-                         [] { return false; });
-      if (stop.stop_requested()) {
-        break;
-      }
-      if (update_gate.TryBegin(SDL_GetTicksNS() + 1, JoystickUpdateGate::kIdleMaxAgeNs)) {
-        SDL_UpdateJoysticks();
-      }
+bool SDL3InputDriver::State::Stalled() const {
+  const u64 since = busy_since_ns.load();
+  return since != 0 && SDL_GetTicksNS() > since + kStalledReadNs;
+}
+
+// Reads when asked, and from a slow timer while nobody asks: SDL only notices a new pad inside a
+// read, and removal and the rumble expiry need one too while the window has no focus. Slower than
+// the 3 s SDL's own loop used with no pad open.
+void SDL3InputDriver::State::ReaderMain() {
+  std::unique_lock lock(reader_mutex);
+  while (true) {
+    reader_wake.wait_for(lock, std::chrono::milliseconds(JoystickUpdateGate::kIdleTimerMs),
+                         [this] { return stop || requested != served.load(); });
+    if (stop) {
+      break;
     }
-  });
+    const u64 ticket = requested;
+    const bool asked = ticket != served.load();
+    bool read = std::exchange(read_wanted, false);
+    lock.unlock();
+    if (!asked) {
+      read = update_gate.TryBegin(SDL_GetTicksNS() + 1, JoystickUpdateGate::kIdleMaxAgeNs);
+    }
+    Service(read);
+    lock.lock();
+    served = ticket;
+  }
+  lock.unlock();
+  // The pads are closed here, not on the UI thread: taking SDL's lock shows that no thread is stuck
+  // holding it, and if one is, Shutdown gives up on this thread instead of hanging the quit.
+  SDL_LockJoysticks();
+  {
+    std::lock_guard<std::mutex> guard(mutex);
+    for (Controller& controller : controllers) {
+      SDL_CloseGamepad(controller.sdl);
+    }
+    controllers.clear();
+  }
+  SDL_UnlockJoysticks();
+  lock.lock();
+  exited = true;
+  reader_done.notify_all();
 }
 
-void SDL3InputDriver::State::StopIdleUpdate() {
-  if (idle_update.joinable()) {
-    idle_update.request_stop();
-    idle_update.join();
+// False when the reader did not come back: it is detached, and SDL must be left as it is.
+bool SDL3InputDriver::State::StopReader() {
+  if (!reader.joinable()) {
+    return true;
   }
+  bool done = false;
+  {
+    std::unique_lock lock(reader_mutex);
+    stop = true;
+    reader_wake.notify_all();
+    done = reader_done.wait_for(lock, kReaderExitWait, [this] { return exited; });
+  }
+  if (done) {
+    reader.join();
+  } else {
+    reader.detach();
+  }
+  return done;
 }
 
 SDL3InputDriver::SDL3InputDriver() : SettingOwner("hid.sdl") {}
+
+// The reader keeps the state alive, so a driver dropped without Shutdown has to stop it here.
+SDL3InputDriver::~SDL3InputDriver() {
+  if (state_) {
+    state_->running = false;
+    state_->StopReader();
+    if (state_->events_up) {
+      SDL_RemoveEventWatch(&State::EventWatch, state_.get());
+    }
+  }
+}
 
 std::string_view SDL3InputDriver::GetName() const {
   return "sdl3";
@@ -619,8 +899,13 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
             }
           }
         }
+        // The pads already there are listed before Initialize returns.
+        const bool read = state->on_demand && state->update_gate.TryBegin(
+                                                  SDL_GetTicksNS() + 1,
+                                                  JoystickUpdateGate::kGuestMinGapNs);
+        state->Service(read);
         REXHID_INFO("SDL input driver initialized (joystick reads: {})",
-                    state->on_demand ? "by the guest's calls" : "by SDL's event loop");
+                    state->on_demand ? "on the driver's own thread" : "by SDL's event loop");
       });
   if (!ran) {
     state_->running = false;
@@ -629,7 +914,7 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     return ran;
   }
   if (state_->on_demand && state_->gamepad_up) {
-    state_->StartIdleUpdate();
+    state_->reader = std::thread([state = state_] { state->ReaderMain(); });
   }
   return {};
 }
@@ -639,9 +924,16 @@ void SDL3InputDriver::Shutdown() {
     return;
   }
   state_->running = false;
-  state_->StopIdleUpdate();
+  const bool reader_back = state_->StopReader();
   state_->context->GetSettingsRegistry().Unregister(*this);
   std::shared_ptr<State> state = std::move(state_);
+  if (!reader_back) {
+    // A device call has not returned. Closing pads or quitting SDL would wait on the same lock.
+    REXHID_WARN("SDL: a controller is not answering, leaving SDL's gamepads as they are");
+    PinThisModule();
+    SDL_RemoveEventWatch(&State::EventWatch, state.get());
+    return;
+  }
   const Result<void> ran = state->context->RunOnUIThread([state]() {
     {
       std::lock_guard<std::mutex> guard(state->mutex);
@@ -673,14 +965,7 @@ u64 SDL3InputDriver::GetDeviceRevision() const {
   if (!state_) {
     return 0;
   }
-  state_->RefreshJoysticks(state_);
-  // A retry is due: move the revision so the pads are enumerated, which makes the try.
-  u64 retry_at = state_->retry_at_ms.load(std::memory_order_relaxed);
-  if (retry_at != 0 && SDL_GetTicks() >= retry_at &&
-      state_->retry_at_ms.compare_exchange_strong(retry_at, 0)) {
-    state_->reconcile_due = true;
-    ++state_->revision;
-  }
+  state_->Refresh(state_);
   return state_->revision.load();
 }
 
@@ -689,23 +974,10 @@ void SDL3InputDriver::EnumerateDevices(std::vector<PadDevice>& out) {
   if (!state_ || !state_->gamepad_up) {
     return;
   }
-  state_->RefreshJoysticks(state_);
-  auto guard = state_->DrainAndLock();
-  for (const State::Controller& controller : state_->controllers) {
-    SDL_Gamepad* sdl = controller.sdl;
-    PadDevice device;
-    device.id = controller.id;
-    const char* name = SDL_GetGamepadName(sdl);
-    device.name = name ? name : "";
-    device.info.type = ToPadType(SDL_GetGamepadType(sdl));
-    device.info.vendor = SDL_GetGamepadVendor(sdl);
-    device.info.product = SDL_GetGamepadProduct(sdl);
-    device.identity.xinput_slot = controller.xinput_slot;
-    device.identity.vendor = device.info.vendor;
-    device.identity.product = device.info.product;
-    const char* serial = SDL_GetGamepadSerial(sdl);
-    device.identity.serial = serial ? serial : "";
-    out.push_back(std::move(device));
+  state_->Refresh(state_);
+  std::lock_guard<std::mutex> guard(state_->published_mutex);
+  for (const State::Published& pad : state_->published) {
+    out.push_back(pad.device);
   }
 }
 
@@ -713,88 +985,74 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
   if (!state_ || !state_->gamepad_up) {
     return std::unexpected(NotConnected());
   }
-  state_->RefreshJoysticks(state_);
-  auto guard = state_->DrainAndLock();
-  const State::Controller* controller = state_->FindByID(id);
-  if (!controller) {
-    return std::unexpected(NotConnected());
+  state_->Refresh(state_);
+  const bool stalled = state_->Stalled();
+  if (stalled && !state_->stall_told.exchange(true)) {
+    REXHID_WARN("SDL: a controller is not answering; the pads read as untouched until it does");
   }
-  return controller->state;
+  std::lock_guard<std::mutex> guard(state_->published_mutex);
+  for (const State::Published& pad : state_->published) {
+    if (pad.device.id == id) {
+      // Nothing stays held while the pads cannot be read.
+      return stalled ? PadState{} : pad.state;
+    }
+  }
+  return std::unexpected(NotConnected());
 }
 
 u16 SDL3InputDriver::TakeDevicePresses(PadDeviceID id) {
   if (!state_ || !state_->gamepad_up) {
     return 0;
   }
-  auto guard = state_->DrainAndLock();
-  State::Controller* controller = state_->FindByID(id);
-  if (!controller) {
-    return 0;
+  std::lock_guard<std::mutex> guard(state_->published_mutex);
+  for (State::Published& pad : state_->published) {
+    if (pad.device.id == id) {
+      return std::exchange(pad.presses, u16{0});
+    }
   }
-  return std::exchange(controller->presses, u16{0});
+  return 0;
 }
 
 Result<PadCapabilities> SDL3InputDriver::GetDeviceCapabilities(PadDeviceID id) {
   if (!state_ || !state_->gamepad_up) {
     return std::unexpected(NotConnected());
   }
-  state_->RefreshJoysticks(state_);
-  auto guard = state_->DrainAndLock();
-  const State::Controller* controller = state_->FindByID(id);
-  if (!controller) {
-    return std::unexpected(NotConnected());
-  }
-
-  SDL_Gamepad* sdl = controller->sdl;
-  SDL_Joystick* joystick = SDL_GetGamepadJoystick(sdl);
-  u16 flags = 0;
-  if (SDL_GetJoystickConnectionState(joystick) == SDL_JOYSTICK_CONNECTION_WIRELESS) {
-    flags |= kCapsWireless;
-  } else {
-    const SDL_PowerState power = SDL_GetJoystickPowerInfo(joystick, nullptr);
-    if (power == SDL_POWERSTATE_ON_BATTERY || power == SDL_POWERSTATE_CHARGING ||
-        power == SDL_POWERSTATE_CHARGED) {
-      flags |= kCapsWireless;
+  state_->Refresh(state_);
+  std::lock_guard<std::mutex> guard(state_->published_mutex);
+  for (const State::Published& pad : state_->published) {
+    if (pad.device.id == id) {
+      return pad.caps;
     }
   }
-  static constexpr std::array<SDL_GamepadButton, 6> kNavButtons = {
-      SDL_GAMEPAD_BUTTON_START,     SDL_GAMEPAD_BUTTON_BACK,      SDL_GAMEPAD_BUTTON_DPAD_UP,
-      SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
-  };
-  for (SDL_GamepadButton button : kNavButtons) {
-    if (!SDL_GamepadHasButton(sdl, button)) {
-      flags |= kCapsNoNavigation;
-      break;
-    }
-  }
-
-  PadCapabilities caps;
-  caps.subtype = GamepadSubtype(sdl);
-  caps.flags = flags;
-  caps.supported.buttons = kSupportedButtons;
-  caps.supported.left_trigger = 0xFF;
-  caps.supported.right_trigger = 0xFF;
-  caps.supported.thumb_lx = static_cast<i16>(0xFFFFu);
-  caps.supported.thumb_ly = static_cast<i16>(0xFFFFu);
-  caps.supported.thumb_rx = static_cast<i16>(0xFFFFu);
-  caps.supported.thumb_ry = static_cast<i16>(0xFFFFu);
-  caps.motors.left_motor = 0xFFFF;
-  caps.motors.right_motor = 0xFFFF;
-  return caps;
+  return std::unexpected(NotConnected());
 }
 
+// The reader hands it to SDL, so a refusal is reported by the call after the one that made it.
 Result<void> SDL3InputDriver::SetDeviceVibration(PadDeviceID id, const PadVibration& vibration) {
   if (!state_ || !state_->gamepad_up) {
     return std::unexpected(NotConnected());
   }
-  state_->RefreshJoysticks(state_);
-  auto guard = state_->DrainAndLock();
-  const State::Controller* controller = state_->FindByID(id);
-  if (!controller) {
+  bool found = false;
+  bool refused = false;
+  {
+    std::lock_guard<std::mutex> guard(state_->published_mutex);
+    for (State::Published& pad : state_->published) {
+      if (pad.device.id == id) {
+        pad.wanted_vibration = vibration;
+        refused = pad.vibration_refused;
+        found = true;
+      }
+    }
+  }
+  if (!found) {
     return std::unexpected(NotConnected());
   }
-  if (!SDL_RumbleGamepad(controller->sdl, vibration.left_motor, vibration.right_motor,
-                         kRumbleDurationMs)) {
+  if (state_->on_demand) {
+    state_->Ask(false);
+  } else {
+    state_->Refresh(state_);
+  }
+  if (refused) {
     return Err(ErrorCategory::kPlatform, "the pad refused the vibration");
   }
   return {};
