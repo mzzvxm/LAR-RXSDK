@@ -79,14 +79,14 @@ bool TouchGate::ApplyAxis(AxisState& axis, i16& value, bool& unlocked) {
   return true;
 }
 
-void TouchGate::ApplyStick(StickState& stick, i16& x, i16& y, i32 radius, bool& became_held,
-                           bool& became_ready) {
+void TouchGate::ApplyStick(StickState& stick, i16& x, i16& y, i32 radius, bool new_reading,
+                           bool& became_held, bool& became_ready) {
   if (stick.ready) {
     return;
   }
   const bool at_rest = StickAtRest(x, y, radius);
   if (at_rest) {
-    ++stick.rest_reads;
+    stick.rest_reads += new_reading ? 1 : 0;
     if (stick.rest_reads >= kStickRestReads) {
       stick.ready = true;
       stick.x.live = true;
@@ -129,15 +129,21 @@ bool TouchGate::ApplyTrigger(bool& held, u8 first, u8& value) {
   return true;
 }
 
-TouchGateResult TouchGate::Apply(rex::hid::PadState& state, bool gate_buttons_and_triggers) {
+TouchGateResult TouchGate::Apply(rex::hid::PadState& state, bool gate_buttons_and_triggers,
+                                 std::optional<u64> number) {
   TouchGateResult result;
+  // Several calls can see one reading of the device, and before the first one there is nothing to
+  // count.
+  const bool read_yet = !number || *number != 0;
+  const bool new_reading = !number || (read_yet && *number != last_number_);
+  last_number_ = number.value_or(0);
   if (gate_buttons_and_triggers) {
     if (!started_) {
-      started_ = true;
+      started_ = read_yet;
       first_ = state;
-      held_buttons_ = state.buttons;
-      held_left_ = state.left_trigger >= kTriggerThreshold;
-      held_right_ = state.right_trigger >= kTriggerThreshold;
+      held_buttons_ |= state.buttons;
+      held_left_ |= state.left_trigger >= kTriggerThreshold;
+      held_right_ |= state.right_trigger >= kTriggerThreshold;
     }
     held_buttons_ = static_cast<u16>(held_buttons_ & state.buttons);
     result.buttons_or_triggers_held = held_buttons_ != 0;
@@ -147,10 +153,10 @@ TouchGateResult TouchGate::Apply(rex::hid::PadState& state, bool gate_buttons_an
     result.buttons_or_triggers_held |=
         ApplyTrigger(held_right_, first_.right_trigger, state.right_trigger);
   }
-  ApplyStick(left_stick_, state.thumb_lx, state.thumb_ly, kLeftStickRestRadius, result.left_held,
-             result.left_released);
-  ApplyStick(right_stick_, state.thumb_rx, state.thumb_ry, kRightStickRestRadius, result.right_held,
-             result.right_released);
+  ApplyStick(left_stick_, state.thumb_lx, state.thumb_ly, kLeftStickRestRadius, new_reading,
+             result.left_held, result.left_released);
+  ApplyStick(right_stick_, state.thumb_rx, state.thumb_ry, kRightStickRestRadius, new_reading,
+             result.right_held, result.right_released);
   return result;
 }
 

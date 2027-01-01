@@ -200,6 +200,58 @@ void PinThisModule() {
 #endif
 }
 
+// SDL's axes and buttons in the terms of the title's pad. Events and the read at open share these.
+void SetAxis(PadState& pad, int axis, i16 value) {
+  switch (axis) {
+    case SDL_GAMEPAD_AXIS_LEFTX:
+      pad.thumb_lx = value;
+      break;
+    case SDL_GAMEPAD_AXIS_LEFTY:
+      pad.thumb_ly = static_cast<i16>(~value);
+      break;
+    case SDL_GAMEPAD_AXIS_RIGHTX:
+      pad.thumb_rx = value;
+      break;
+    case SDL_GAMEPAD_AXIS_RIGHTY:
+      pad.thumb_ry = static_cast<i16>(~value);
+      break;
+    case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
+      pad.left_trigger = static_cast<u8>(value >> 7);
+      break;
+    case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:
+      pad.right_trigger = static_cast<u8>(value >> 7);
+      break;
+    default:
+      break;
+  }
+}
+
+constexpr std::array<u16, 21> kButtonLookup = {
+    kPadA,
+    kPadB,
+    kPadX,
+    kPadY,
+    kPadBack,
+    kPadGuide,
+    kPadStart,
+    kPadLeftThumb,
+    kPadRightThumb,
+    kPadLeftShoulder,
+    kPadRightShoulder,
+    kPadDPadUp,
+    kPadDPadDown,
+    kPadDPadLeft,
+    kPadDPadRight,
+    kPadGuide,
+    kPadY,
+    kPadB,
+    kPadX,
+    kPadA,
+    kPadGuide,
+};
+static_assert(SDL_GAMEPAD_BUTTON_SOUTH == 0);
+static_assert(SDL_GAMEPAD_BUTTON_DPAD_RIGHT == 14);
+
 }  // namespace
 
 // Who touches SDL: one reader (a thread of the driver's own, or the UI thread where SDL's own update
@@ -213,6 +265,8 @@ struct SDL3InputDriver::State {
     PadState state;
     u16 presses = 0;
     i32 xinput_slot = -1;
+    u64 reads = 0;  // device reads since the open
+    u16 held_since_open = 0;
   };
 
   // One pad as the title's calls see it.
@@ -221,6 +275,8 @@ struct SDL3InputDriver::State {
     PadCapabilities caps;
     PadState state;
     u16 presses = 0;
+    u64 reads = 0;
+    u16 held_since_open = 0;
     std::optional<PadVibration> wanted_vibration;  // not yet handed to SDL
     bool vibration_refused = false;                // SDL's answer to the last one it was given
   };
@@ -284,7 +340,7 @@ struct SDL3InputDriver::State {
   static PadDevice DescribeLocked(const Controller& controller);
   static PadCapabilities CapabilitiesLocked(const Controller& controller);
   void PublishLocked();
-  void Service(bool read);
+  void Service(bool read, bool pumped = false);
   void VibrateRequested();
   void Refresh(const std::shared_ptr<State>& self);
   void Ask(bool read);
@@ -441,6 +497,17 @@ bool SDL3InputDriver::State::OpenLocked(SDL_JoystickID instance) {
     }
     SDL_SetGamepadPlayerIndex(gamepad, free_index);
   }
+  // SDL may know where the pad is already and send no event for it until something moves.
+  for (int axis = 0; axis < SDL_GAMEPAD_AXIS_COUNT; ++axis) {
+    SetAxis(controller.state, axis,
+            SDL_GetGamepadAxis(gamepad, static_cast<SDL_GamepadAxis>(axis)));
+  }
+  for (size_t button = 0; button < kButtonLookup.size(); ++button) {
+    if (SDL_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(button))) {
+      controller.state.buttons = static_cast<u16>(controller.state.buttons | kButtonLookup[button]);
+    }
+  }
+  controller.held_since_open = controller.state.buttons;
   controllers.push_back(controller);
   devices_dirty = true;
   return true;
@@ -459,62 +526,12 @@ void SDL3InputDriver::State::OnGamepadRemovedLocked(const SDL_Event& event) {
 }
 
 void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
-  Controller* controller = FindByInstance(event.gaxis.which);
-  if (!controller) {
-    return;
-  }
-  PadState& pad = controller->state;
-  switch (event.gaxis.axis) {
-    case SDL_GAMEPAD_AXIS_LEFTX:
-      pad.thumb_lx = event.gaxis.value;
-      break;
-    case SDL_GAMEPAD_AXIS_LEFTY:
-      pad.thumb_ly = static_cast<i16>(~event.gaxis.value);
-      break;
-    case SDL_GAMEPAD_AXIS_RIGHTX:
-      pad.thumb_rx = event.gaxis.value;
-      break;
-    case SDL_GAMEPAD_AXIS_RIGHTY:
-      pad.thumb_ry = static_cast<i16>(~event.gaxis.value);
-      break;
-    case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
-      pad.left_trigger = static_cast<u8>(event.gaxis.value >> 7);
-      break;
-    case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:
-      pad.right_trigger = static_cast<u8>(event.gaxis.value >> 7);
-      break;
-    default:
-      break;
+  if (Controller* controller = FindByInstance(event.gaxis.which)) {
+    SetAxis(controller->state, event.gaxis.axis, event.gaxis.value);
   }
 }
 
 void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
-  static constexpr std::array<u16, 21> kButtonLookup = {
-      kPadA,
-      kPadB,
-      kPadX,
-      kPadY,
-      kPadBack,
-      kPadGuide,
-      kPadStart,
-      kPadLeftThumb,
-      kPadRightThumb,
-      kPadLeftShoulder,
-      kPadRightShoulder,
-      kPadDPadUp,
-      kPadDPadDown,
-      kPadDPadLeft,
-      kPadDPadRight,
-      kPadGuide,
-      kPadY,
-      kPadB,
-      kPadX,
-      kPadA,
-      kPadGuide,
-  };
-  static_assert(SDL_GAMEPAD_BUTTON_SOUTH == 0);
-  static_assert(SDL_GAMEPAD_BUTTON_DPAD_RIGHT == 14);
-
   Controller* controller = FindByInstance(event.gbutton.which);
   if (!controller || event.gbutton.button >= kButtonLookup.size()) {
     return;
@@ -525,6 +542,7 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
     controller->presses = static_cast<u16>(controller->presses | bit);
   } else {
     controller->state.buttons = static_cast<u16>(controller->state.buttons & ~bit);
+    controller->held_since_open = static_cast<u16>(controller->held_since_open & ~bit);
   }
 }
 
@@ -633,6 +651,8 @@ void SDL3InputDriver::State::PublishLocked() {
     for (Published& pad : published) {
       if (pad.device.id == controller.id) {
         pad.state = controller.state;
+        pad.reads = controller.reads;
+        pad.held_since_open = controller.held_since_open;
         pad.presses = static_cast<u16>(pad.presses | std::exchange(controller.presses, u16{0}));
       }
     }
@@ -675,12 +695,18 @@ void SDL3InputDriver::State::VibrateRequested() {
 }
 
 // One turn of the reader: everything that can wait for a device happens here.
-void SDL3InputDriver::State::Service(bool read) {
+void SDL3InputDriver::State::Service(bool read, bool pumped) {
   const u64 began = SDL_GetTicksNS() + 1;
   busy_since_ns = began;
   VibrateRequested();
   // Any thread may call this: SDL_joystick.h documents it (\threadsafety) and it takes SDL's
   // joystick lock. The events it makes arrive through HandleEvent, which only buffers them.
+  // Pads opened later in this turn have not been through this read.
+  u64 opened_before = 0;
+  {
+    std::lock_guard<std::mutex> guard(mutex);
+    opened_before = next_id;
+  }
   if (read) {
     SDL_UpdateJoysticks();
   }
@@ -692,6 +718,11 @@ void SDL3InputDriver::State::Service(bool read) {
   }
   if (running) {
     auto guard = DrainAndLock();
+    if (read || pumped) {
+      for (Controller& controller : controllers) {
+        controller.reads += controller.id.value < opened_before ? 1 : 0;
+      }
+    }
     PublishLocked();
   }
   busy_since_ns = 0;
@@ -732,7 +763,7 @@ void SDL3InputDriver::State::Refresh(const std::shared_ptr<State>& self) {
       context->PostToUIThread([self] {
         if (self->running && self->events_up) {
           SDL_PumpEvents();
-          self->Service(false);
+          self->Service(false, true);
         }
         self->pump_queued = false;
       });
@@ -982,6 +1013,14 @@ void SDL3InputDriver::EnumerateDevices(std::vector<PadDevice>& out) {
 }
 
 Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
+  const Result<PadSample> sample = ReadDevice(id);
+  if (!sample) {
+    return std::unexpected(sample.error());
+  }
+  return sample->state;
+}
+
+Result<PadSample> SDL3InputDriver::ReadDevice(PadDeviceID id) {
   if (!state_ || !state_->gamepad_up) {
     return std::unexpected(NotConnected());
   }
@@ -994,7 +1033,11 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
   for (const State::Published& pad : state_->published) {
     if (pad.device.id == id) {
       // Nothing stays held while the pads cannot be read.
-      return stalled ? PadState{} : pad.state;
+      if (stalled) {
+        return PadSample{};
+      }
+      return PadSample{
+          .state = pad.state, .number = pad.reads, .held_since_open = pad.held_since_open};
     }
   }
   return std::unexpected(NotConnected());

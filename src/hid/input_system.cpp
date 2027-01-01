@@ -273,10 +273,11 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
   rex::hid::PadState merged;
   bool any = false;
   for (const detail::DeviceKey& key : users[user]) {
-    auto state = sources[key.source]->GetDeviceState(key.id);
-    if (!state) {
+    auto sample = sources[key.source]->ReadDevice(key.id);
+    if (!sample) {
       continue;
     }
+    rex::hid::PadState* state = &sample->state;
     const auto found = std::ranges::find(devices, key, &detail::Device::key);
     detail::Device* device = found == devices.end() ? nullptr : &*found;
     // Synthetic sources (keyboard and mouse, idle pad) are never gated. Physical controllers gate
@@ -285,7 +286,7 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
     const bool physical = device != nullptr && !device->synthetic;
     const bool gate_buttons = physical && device->pad.identity.xinput_slot < 0;
     if (physical) {
-      const detail::TouchGateResult gate_result = device->gate.Apply(*state, gate_buttons);
+      const detail::TouchGateResult gate_result = device->gate.Apply(*state, gate_buttons, sample->number);
       if (gate_result.left_held || gate_result.right_held) {
         const char* which = (gate_result.left_held && gate_result.right_held)
                                 ? "left and right sticks"
@@ -330,6 +331,7 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
       // An edge may arrive after the state snapshot. Remember it for the next
       // level check, which would otherwise synthesize the same edge.
       const u16 reported_buttons = static_cast<u16>(state->buttons | pressed);
+      device->seen_buttons |= sample->held_since_open;
       pressed |= static_cast<u16>(state->buttons & ~device->seen_buttons);
       device->seen_buttons = reported_buttons;
     }

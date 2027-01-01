@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <optional>
 #include <vector>
 
 #include <rex/driver.h>
@@ -23,6 +24,18 @@ namespace rex::hid {
 
 /** The memory tag of input devices, named "HID". */
 inline constexpr memory::Tag kHID{6};
+
+/** One reading of a pad, with where it came from. */
+struct PadSample {
+  PadState state{};
+  /**
+   * Which read of the device the state is. The same number again is the same reading and 0 means
+   * the device has not been read yet. Without a number every call is a reading of its own.
+   */
+  std::optional<u64> number{};
+  /** Buttons that were down when the pad was opened and still are. They are not presses. */
+  u16 held_since_open = 0;
+};
 
 /**
  * A source of pads that reports devices and their raw state, with the guide button and no deadzone
@@ -46,6 +59,19 @@ class IInputDriver : public IDriver {
    * @return The raw state, or kNotFound when it disconnected.
    */
   [[nodiscard]] virtual Result<PadState> GetDeviceState(PadDeviceID id) = 0;
+
+  /**
+   * Reads a pad and says which reading it is. InputSystem reads through this.
+   *
+   * @return The reading, or kNotFound when the pad disconnected.
+   */
+  [[nodiscard]] virtual Result<PadSample> ReadDevice(PadDeviceID id) {
+    auto state = GetDeviceState(id);
+    if (!state) {
+      return std::unexpected(state.error());
+    }
+    return PadSample{.state = *state};
+  }
 
   /** Returns what a pad has, guide included, or kNotFound. */
   [[nodiscard]] virtual Result<PadCapabilities> GetDeviceCapabilities(PadDeviceID id) = 0;

@@ -46,6 +46,8 @@ struct FakeState {
   std::vector<rex::hid::PadDevice> devices;
   std::map<u64, rex::hid::PadState> states;
   std::map<u64, u16> presses;
+  std::map<u64, u64> numbers; /**< The read each state came from, for a pad that says. */
+  std::map<u64, u16> held_since_open;
   std::function<void()> before_take_presses;
   u64 revision = 1;
   u32 enumerations = 0; /**< How often InputSystem called EnumerateDevices. */
@@ -79,6 +81,18 @@ class FakeDriver final : public rex::hid::IInputDriver {
       return rex::Err<rex::hid::PadState>(rex::ErrorCategory::kNotFound, "gone");
     }
     return found->second;
+  }
+  rex::Result<rex::hid::PadSample> ReadDevice(rex::hid::PadDeviceID id) override {
+    auto state = GetDeviceState(id);
+    if (!state) {
+      return std::unexpected(state.error());
+    }
+    rex::hid::PadSample sample{.state = *state};
+    if (const auto found = g_fake[N].numbers.find(id.value); found != g_fake[N].numbers.end()) {
+      sample.number = found->second;
+    }
+    sample.held_since_open = g_fake[N].held_since_open[id.value];
+    return sample;
   }
   u16 TakeDevicePresses(rex::hid::PadDeviceID id) override {
     if (auto queue_event = std::exchange(g_fake[N].before_take_presses, nullptr)) {

@@ -15,6 +15,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -75,8 +76,10 @@ class TouchGate {
    *
    * @param gate_buttons_and_triggers False for XInput pads, whose buttons and triggers pass
    *                                  immediately while their sticks still use the stick gate.
+   * @param number Which read of the device this is, as in PadSample.
    */
-  TouchGateResult Apply(rex::hid::PadState& state, bool gate_buttons_and_triggers = true);
+  TouchGateResult Apply(rex::hid::PadState& state, bool gate_buttons_and_triggers = true,
+                        std::optional<u64> number = std::nullopt);
 
   /** Takes the held buttons out of a set of presses. Valid after Apply. */
   u16 FilterButtons(u16 buttons) const { return static_cast<u16>(buttons & ~held_buttons_); }
@@ -97,11 +100,12 @@ class TouchGate {
   };
 
   static bool ApplyAxis(AxisState& axis, i16& value, bool& unlocked);
-  static void ApplyStick(StickState& stick, i16& x, i16& y, i32 radius, bool& became_held,
-                         bool& became_ready);
+  static void ApplyStick(StickState& stick, i16& x, i16& y, i32 radius, bool new_reading,
+                         bool& became_held, bool& became_ready);
   bool ApplyTrigger(bool& held, u8 first, u8& value);
 
   bool started_ = false;
+  u64 last_number_ = 0;
   rex::hid::PadState first_;
   StickState left_stick_;
   StickState right_stick_;
