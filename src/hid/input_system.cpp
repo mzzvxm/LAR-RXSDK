@@ -279,12 +279,28 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
     }
     const auto found = std::ranges::find(devices, key, &detail::Device::key);
     detail::Device* device = found == devices.end() ? nullptr : &*found;
-    // Keyboard and mouse and XInput pads say what is so from their first reading.
-    const bool gated =
-        device != nullptr && !device->synthetic && device->pad.identity.xinput_slot < 0;
-    if (gated) {
-      const bool kept_out = device->gate.Apply(*state);
-      if (kept_out && !device->said_ignored) {
+    // Synthetic sources (keyboard and mouse, idle pad) are never gated. Physical controllers gate
+    // each stick until seen at rest or returned from an end; non-XInput pads also gate buttons and
+    // triggers held at connect.
+    const bool physical = device != nullptr && !device->synthetic;
+    const bool gate_buttons = physical && device->pad.identity.xinput_slot < 0;
+    if (physical) {
+      const detail::TouchGateResult gate_result = device->gate.Apply(*state, gate_buttons);
+      if (gate_result.left_held || gate_result.right_held) {
+        const char* which = (gate_result.left_held && gate_result.right_held)
+                                ? "left and right sticks"
+                                : (gate_result.left_held ? "left stick" : "right stick");
+        REXHID_INFO("Controller \"{}\" (0x{:04X}:0x{:04X}): {} held back until seen at rest.",
+                    device->pad.name, device->pad.info.vendor, device->pad.info.product, which);
+      }
+      if (gate_result.left_released || gate_result.right_released) {
+        const char* which = (gate_result.left_released && gate_result.right_released)
+                                ? "left and right sticks"
+                                : (gate_result.left_released ? "left stick" : "right stick");
+        REXHID_INFO("Controller \"{}\" (0x{:04X}:0x{:04X}): {} let through.", device->pad.name,
+                    device->pad.info.vendor, device->pad.info.product, which);
+      }
+      if (gate_result.buttons_or_triggers_held && !device->said_ignored) {
         device->said_ignored = true;
         REXHID_INFO(
             "Controller \"{}\" (0x{:04X}:0x{:04X}) reports something held since it connected. That "
@@ -308,7 +324,7 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
     active.Observe(user, key, *state);
     u16 pressed = sources[key.source]->TakeDevicePresses(key.id);
     if (device != nullptr) {
-      if (gated) {
+      if (gate_buttons) {
         pressed = device->gate.FilterButtons(pressed);
       }
       // An edge may arrive after the state snapshot. Remember it for the next

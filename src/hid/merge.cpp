@@ -29,12 +29,18 @@ bool PastDeadzone(i16 axis) {
   return std::abs(static_cast<int>(axis)) >= kThumbDeadzone;
 }
 
-// A stick this far out is at the end of its travel, and this close again has left it.
+// A stick axis this far out is at the end of its travel, and this close again has left it.
 constexpr i32 kAxisEnd = 32000;
 constexpr i32 kAxisLeftEnd = 24000;
 // A change from the first reading that nobody's noise makes.
-constexpr i32 kAxisMoved = 8192;
 constexpr i32 kTriggerMoved = 64;
+
+bool StickAtRest(i16 x, i16 y, i32 radius) {
+  const i64 dx = x;
+  const i64 dy = y;
+  const i64 r = radius;
+  return dx * dx + dy * dy <= r * r;
+}
 
 void ApplyRadial(f64 percentage, i16& axis_x, i16& axis_y) {
   if (percentage <= 0.0 || percentage >= 1.0) {
@@ -54,23 +60,61 @@ void ApplyRadial(f64 percentage, i16& axis_x, i16& axis_y) {
 
 }  // namespace
 
-bool TouchGate::ApplyAxis(u32 index, i16 first, i16& value) {
-  const u8 bit = static_cast<u8>(1u << index);
-  if (live_ & bit) {
+bool TouchGate::ApplyAxis(AxisState& axis, i16& value, bool& unlocked) {
+  if (axis.live) {
     return false;
   }
-  const i32 now = value;
-  if (std::abs(now) >= kAxisEnd) {
-    pinned_ = static_cast<u8>(pinned_ | bit);
+  const i32 mag = std::abs(static_cast<i32>(value));
+  if (mag >= kAxisEnd) {
+    axis.pinned = true;
     value = 0;
     return true;
   }
-  const bool moved = std::abs(now - static_cast<i32>(first)) >= kAxisMoved;
-  const bool came_back = (pinned_ & bit) != 0 && std::abs(now) < kAxisLeftEnd;
-  if (moved || came_back) {
-    live_ = static_cast<u8>(live_ | bit);
+  if (axis.pinned && mag < kAxisLeftEnd) {
+    axis.live = true;
+    unlocked = true;
+    return false;
   }
-  return false;
+  value = 0;
+  return true;
+}
+
+void TouchGate::ApplyStick(StickState& stick, i16& x, i16& y, i32 radius, bool& became_held,
+                           bool& became_ready) {
+  if (stick.ready) {
+    return;
+  }
+  const bool at_rest = StickAtRest(x, y, radius);
+  if (at_rest) {
+    ++stick.rest_reads;
+    if (stick.rest_reads >= kStickRestReads) {
+      stick.ready = true;
+      stick.x.live = true;
+      stick.y.live = true;
+      if (stick.held_back && !stick.logged_released) {
+        stick.logged_released = true;
+        became_ready = true;
+      }
+      return;
+    }
+  } else {
+    stick.rest_reads = 0;
+  }
+  bool unlocked_x = false;
+  bool unlocked_y = false;
+  const bool suppressed_x = ApplyAxis(stick.x, x, unlocked_x);
+  const bool suppressed_y = ApplyAxis(stick.y, y, unlocked_y);
+  if (stick.x.live && stick.y.live) {
+    stick.ready = true;
+  }
+  if (!at_rest && (suppressed_x || suppressed_y) && !stick.held_back) {
+    stick.held_back = true;
+    became_held = true;
+  }
+  if ((unlocked_x || unlocked_y) && stick.held_back && !stick.logged_released) {
+    stick.logged_released = true;
+    became_ready = true;
+  }
 }
 
 bool TouchGate::ApplyTrigger(bool& held, u8 first, u8& value) {
@@ -85,24 +129,29 @@ bool TouchGate::ApplyTrigger(bool& held, u8 first, u8& value) {
   return true;
 }
 
-bool TouchGate::Apply(rex::hid::PadState& state) {
-  if (!started_) {
-    started_ = true;
-    first_ = state;
-    held_buttons_ = state.buttons;
-    held_left_ = state.left_trigger >= kTriggerThreshold;
-    held_right_ = state.right_trigger >= kTriggerThreshold;
+TouchGateResult TouchGate::Apply(rex::hid::PadState& state, bool gate_buttons_and_triggers) {
+  TouchGateResult result;
+  if (gate_buttons_and_triggers) {
+    if (!started_) {
+      started_ = true;
+      first_ = state;
+      held_buttons_ = state.buttons;
+      held_left_ = state.left_trigger >= kTriggerThreshold;
+      held_right_ = state.right_trigger >= kTriggerThreshold;
+    }
+    held_buttons_ = static_cast<u16>(held_buttons_ & state.buttons);
+    result.buttons_or_triggers_held = held_buttons_ != 0;
+    state.buttons = static_cast<u16>(state.buttons & ~held_buttons_);
+    result.buttons_or_triggers_held |=
+        ApplyTrigger(held_left_, first_.left_trigger, state.left_trigger);
+    result.buttons_or_triggers_held |=
+        ApplyTrigger(held_right_, first_.right_trigger, state.right_trigger);
   }
-  held_buttons_ = static_cast<u16>(held_buttons_ & state.buttons);
-  bool kept_out = held_buttons_ != 0;
-  state.buttons = static_cast<u16>(state.buttons & ~held_buttons_);
-  kept_out |= ApplyTrigger(held_left_, first_.left_trigger, state.left_trigger);
-  kept_out |= ApplyTrigger(held_right_, first_.right_trigger, state.right_trigger);
-  kept_out |= ApplyAxis(0, first_.thumb_lx, state.thumb_lx);
-  kept_out |= ApplyAxis(1, first_.thumb_ly, state.thumb_ly);
-  kept_out |= ApplyAxis(2, first_.thumb_rx, state.thumb_rx);
-  kept_out |= ApplyAxis(3, first_.thumb_ry, state.thumb_ry);
-  return kept_out;
+  ApplyStick(left_stick_, state.thumb_lx, state.thumb_ly, kLeftStickRestRadius, result.left_held,
+             result.left_released);
+  ApplyStick(right_stick_, state.thumb_rx, state.thumb_ry, kRightStickRestRadius, result.right_held,
+             result.right_released);
+  return result;
 }
 
 void MergeInto(rex::hid::PadState& dst, const rex::hid::PadState& src) {

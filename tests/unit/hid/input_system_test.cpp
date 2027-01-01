@@ -111,35 +111,34 @@ REX_TEST_CASE("two pads with ids reversed against the slots keep their users", "
   });
 }
 
-REX_TEST_CASE("a stick nobody holds at its end is ignored until it is moved", "[hid]") {
+REX_TEST_CASE("a stick never seen at rest is ignored until centered or returned from its end",
+              "[hid]") {
   g_fake = {};
   Run(
       "fake_a",
       [](rex::hid::IInputSystem& input) {
-        // A pad in the player's hands, and a device with no feeder: it connects reading nothing and
-        // then its right stick sits in the corner.
+        // Pad 1 rests normally; pad 2 reads neutral briefly then pins its right stick in a corner.
         g_fake[0].devices = {MakePad(1, -1, "pad"), MakePad(2, -1, "idle")};
         g_fake[0].states = {{1, {}}, {2, {}}};
         ++g_fake[0].revision;
         REQUIRE(input.GetState(0));
-        g_fake[0].states[2].thumb_ly = -1;
-        REQUIRE(input.GetState(0));
         g_fake[0].states[2].thumb_rx = -32768;
         g_fake[0].states[2].thumb_ry = 32767;
-        auto read = input.GetState(0);
-        REQUIRE(read);
-        CHECK(read->state.thumb_rx == 0);
-        CHECK(read->state.thumb_ry == 0);
+        for (int i = 0; i < 4; ++i) {
+          auto read = input.GetState(0);
+          REQUIRE(read);
+          CHECK(read->state.thumb_rx == 0);
+          CHECK(read->state.thumb_ry == 0);
+        }
 
-        // The player's own stick goes through, all the way.
+        // Pad 1 (seen at rest) goes through at full range while pad 2 stays gated.
         g_fake[0].states[1].thumb_rx = 20000;
-        read = input.GetState(0);
-        CHECK(read->state.thumb_rx == 20000);
+        CHECK(input.GetState(0)->state.thumb_rx == 20000);
         g_fake[0].states[1].thumb_rx = 32767;
         CHECK(input.GetState(0)->state.thumb_rx == 32767);
         g_fake[0].states[1].thumb_rx = 0;
 
-        // Fed by a program, the other counts from then on, ends and all.
+        // Fed by a program and returning from its ends, pad 2 counts from then on.
         g_fake[0].states[2].thumb_rx = 0;
         g_fake[0].states[2].thumb_ry = 0;
         REQUIRE(input.GetState(0));
@@ -149,7 +148,7 @@ REX_TEST_CASE("a stick nobody holds at its end is ignored until it is moved", "[
       /*shared=*/true);
 }
 
-REX_TEST_CASE("what a pad holds as it connects waits to be moved", "[hid]") {
+REX_TEST_CASE("what a pad holds as it connects waits to rest and resets on reconnect", "[hid]") {
   g_fake = {};
   Run("fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, -1)};
@@ -157,7 +156,7 @@ REX_TEST_CASE("what a pad holds as it connects waits to be moved", "[hid]") {
     held.buttons = rex::hid::kPadA;
     held.right_trigger = 255;
     held.thumb_lx = 32767;
-    held.thumb_ly = 12000;  // short of the end: passes as it is
+    held.thumb_ly = 12000;  // half-deflected: stays gated until the stick rests
     g_fake[0].states = {{1, held}};
     g_fake[0].presses[1] = rex::hid::kPadA;
     ++g_fake[0].revision;
@@ -166,16 +165,20 @@ REX_TEST_CASE("what a pad holds as it connects waits to be moved", "[hid]") {
     CHECK(read->state.buttons == 0);
     CHECK(read->state.right_trigger == 0);
     CHECK(read->state.thumb_lx == 0);
-    CHECK(read->state.thumb_ly == 12000);
+    CHECK(read->state.thumb_ly == 0);
     CHECK(input.TakePadPresses(0).value_or(0) == 0);
 
+    // Released inside the dead zone for four reads -> unlocks both axes.
     g_fake[0].states[1] = {};
-    REQUIRE(input.GetState(0));
+    for (int i = 0; i < 4; ++i) {
+      REQUIRE(input.GetState(0));
+    }
     g_fake[0].states[1] = held;
     read = input.GetState(0);
     CHECK(read->state.buttons == rex::hid::kPadA);
     CHECK(read->state.right_trigger == 255);
     CHECK(read->state.thumb_lx == 32767);
+    CHECK(read->state.thumb_ly == 12000);
 
     // Another pad arriving does not start this one over.
     g_fake[0].devices.push_back(MakePad(2, -1));
@@ -188,22 +191,35 @@ REX_TEST_CASE("what a pad holds as it connects waits to be moved", "[hid]") {
     g_fake[0].states = {{3, held}};
     ++g_fake[0].revision;
     CHECK(input.GetState(0)->state.thumb_lx == 0);
+    CHECK(input.GetState(0)->state.thumb_ly == 0);
   });
 }
 
-REX_TEST_CASE("an XInput pad is read as it is from the start", "[hid]") {
+REX_TEST_CASE("XInput buttons and triggers pass immediately while stuck sticks wait for rest",
+              "[hid]") {
   g_fake = {};
   Run("fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     rex::hid::PadState held;
     held.buttons = rex::hid::kPadA;
-    held.thumb_lx = -32768;
+    held.right_trigger = 200;
+    held.thumb_lx = 18000;
     g_fake[0].states = {{1, held}};
     ++g_fake[0].revision;
     auto read = input.GetState(0);
     REQUIRE(read);
     CHECK(read->state.buttons == rex::hid::kPadA);
-    CHECK(read->state.thumb_lx == -32768);
+    CHECK(read->state.right_trigger == 200);
+    CHECK(read->state.thumb_lx == 0);
+
+    // Noisy rest inside the dead zone unlocks after four reads.
+    g_fake[0].states[1].thumb_lx = 2200;
+    g_fake[0].states[1].thumb_ly = -1800;
+    for (int i = 0; i < 4; ++i) {
+      REQUIRE(input.GetState(0));
+    }
+    g_fake[0].states[1].thumb_lx = -32768;
+    CHECK(input.GetState(0)->state.thumb_lx == -32768);
   });
 }
 
@@ -933,4 +949,252 @@ REX_TEST_CASE("left and right modifier bindings stay distinct while generic bind
         (rex::hid::kPadA | rex::hid::kPadB));
   CHECK(*input.TakePadPresses(0) == (rex::hid::kPadA | rex::hid::kPadB));
   app.Shutdown();
+}
+
+REX_TEST_CASE("a pedal axis resting at -32768 unlocks on a fast press beside pad and keyboard",
+              "[hid]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "fake_a";
+  app.configure = [&](rex::ui::IUISystem&) {
+    REQUIRE(app.GetInput().GetSettings().shared_pads.SetText(rex::SettingLayer::kTitle, "true"));
+  };
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  REQUIRE(input.GetSettings().mnk_mode.Set(true));
+
+  // Pad 1 is a working controller; pad 2 is a virtual pedal pad resting at -32768 on thumb_lx.
+  g_fake[0].devices = {MakePad(1, 0, "Xbox"), MakePad(2, -1, "Pedals")};
+  g_fake[0].states[1] = {};
+  g_fake[0].states[2] = {};
+  g_fake[0].states[2].thumb_lx = -32768;
+  ++g_fake[0].revision;
+
+  // Let pad 1 rest for 4 reads; pad 2's untouched pedal stays gated.
+  for (int i = 0; i < 4; ++i) {
+    auto read = input.GetState(0);
+    REQUIRE(read);
+    CHECK(read->state.thumb_lx == 0);
+  }
+
+  // While the pedal rests untouched at -32768, the working pad and keyboard both steer freely.
+  g_fake[0].states[1].thumb_lx = 15000;
+  CHECK(input.GetState(0)->state.thumb_lx == 15000);
+  g_fake[0].states[1].thumb_lx = 0;
+
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kD);
+  app.Pump();
+  CHECK(input.GetState(0)->state.thumb_lx == INT16_MAX);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kD);
+  app.Pump();
+  CHECK(input.GetState(0)->state.thumb_lx == 0);
+
+  // Fast press of the pedal: one sample moves below 24000 (still outside the dead zone, never
+  // resting 4 reads near the middle), then straight to full travel and back to -32768.
+  g_fake[0].states[2].thumb_lx = -20000;
+  CHECK(input.GetState(0)->state.thumb_lx == -20000);
+  g_fake[0].states[2].thumb_lx = 32767;
+  CHECK(input.GetState(0)->state.thumb_lx == 32767);
+  g_fake[0].states[2].thumb_lx = -32768;
+  CHECK(input.GetState(0)->state.thumb_lx == -32768);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a stick stuck at half deflection stays gated beside a working pad and keyboard",
+              "[hid]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "fake_a";
+  app.configure = [&](rex::ui::IUISystem&) {
+    REQUIRE(app.GetInput().GetSettings().shared_pads.SetText(rex::SettingLayer::kTitle, "true"));
+  };
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  REQUIRE(input.GetSettings().mnk_mode.Set(true));
+
+  // Pad 2 starts with a brief empty report (like SDL before first axis event) then jumps to a
+  // half-deflected stuck value (> 8192 delta, < 32000 end) on both sticks.
+  g_fake[0].devices = {MakePad(1, 0, "Xbox"), MakePad(2, -1, "HalfStuck")};
+  g_fake[0].states[1] = {};
+  g_fake[0].states[2] = {};
+  ++g_fake[0].revision;
+  REQUIRE(input.GetState(0));  // 1 empty read
+
+  g_fake[0].states[2].thumb_lx = 18000;
+  g_fake[0].states[2].thumb_ly = -14000;
+  g_fake[0].states[2].thumb_rx = -16000;
+  g_fake[0].states[2].thumb_ry = 15000;
+  for (int i = 0; i < 6; ++i) {
+    auto read = input.GetState(0);
+    REQUIRE(read);
+    CHECK(read->state.thumb_lx == 0);
+    CHECK(read->state.thumb_ly == 0);
+    CHECK(read->state.thumb_rx == 0);
+    CHECK(read->state.thumb_ry == 0);
+  }
+
+  // Working pad beside the half-stuck pad passes at full and partial deflection (even below 16000).
+  g_fake[0].states[1].thumb_lx = 11000;
+  g_fake[0].states[1].thumb_rx = -12000;
+  auto pad_read = input.GetState(0);
+  REQUIRE(pad_read);
+  CHECK(pad_read->state.thumb_lx == 11000);
+  CHECK(pad_read->state.thumb_rx == -12000);
+  g_fake[0].states[1] = {};
+
+  // Keyboard beside the half-stuck pad steers and pans at full strength; releasing returns to 0.
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kA);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kRight);
+  app.Pump();
+  auto key_read = input.GetState(0);
+  REQUIRE(key_read);
+  CHECK(key_read->state.thumb_lx == -INT16_MAX);
+  CHECK(key_read->state.thumb_rx == INT16_MAX);
+
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kA);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kRight);
+  app.Pump();
+  auto zero_read = input.GetState(0);
+  REQUIRE(zero_read);
+  CHECK(zero_read->state.thumb_lx == 0);
+  CHECK(zero_read->state.thumb_rx == 0);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a stick stuck at an end stays gated beside a working pad and keyboard", "[hid]") {
+  for (const i16 stuck_x : {i16{-32768}, i16{32767}}) {
+    rex::test_ui::UIApp app;
+    app.input_drivers = "fake_a";
+    app.configure = [&](rex::ui::IUISystem&) {
+      REQUIRE(app.GetInput().GetSettings().shared_pads.SetText(rex::SettingLayer::kTitle, "true"));
+    };
+    REQUIRE(app.Start());
+    rex::hid::IInputSystem& input = app.GetInput();
+    REQUIRE(input.GetSettings().mnk_mode.Set(true));
+
+    g_fake[0].devices = {MakePad(1, 0, "Xbox"), MakePad(2, -1, "vJoy")};
+    g_fake[0].states[1] = {};
+    g_fake[0].states[2] = {};
+    g_fake[0].states[2].thumb_lx = stuck_x;
+    g_fake[0].states[2].thumb_rx = -32768;
+    g_fake[0].states[2].thumb_ry = 32767;
+    ++g_fake[0].revision;
+
+    for (int i = 0; i < 4; ++i) {
+      auto read = input.GetState(0);
+      REQUIRE(read);
+      CHECK(read->state.thumb_lx == 0);
+      CHECK(read->state.thumb_rx == 0);
+      CHECK(read->state.thumb_ry == 0);
+    }
+
+    // Working pad steers and pans freely while stuck pad adds nothing.
+    g_fake[0].states[1].thumb_lx = 15000;
+    g_fake[0].states[1].thumb_rx = -12000;
+    auto pad_only = input.GetState(0);
+    REQUIRE(pad_only);
+    CHECK(pad_only->state.thumb_lx == 15000);
+    CHECK(pad_only->state.thumb_rx == -12000);
+    g_fake[0].states[1] = {};
+
+    // Keyboard steers left (A -> -32767) and right (D -> +32767) and pans camera (Right/Down)
+    // regardless of which end the stuck pad sits at.
+    rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kA);
+    rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kRight);
+    rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kDown);
+    app.Pump();
+    auto left_read = input.GetState(0);
+    REQUIRE(left_read);
+    CHECK(left_read->state.thumb_lx == -INT16_MAX);
+    CHECK(left_read->state.thumb_rx == INT16_MAX);
+    CHECK(left_read->state.thumb_ry == -INT16_MAX);
+
+    rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kA);
+    rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kD);
+    app.Pump();
+    CHECK(input.GetState(0)->state.thumb_lx == INT16_MAX);
+
+    rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kD);
+    rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kRight);
+    rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kDown);
+    app.Pump();
+    auto released = input.GetState(0);
+    REQUIRE(released);
+    CHECK(released->state.thumb_lx == 0);
+    CHECK(released->state.thumb_rx == 0);
+    CHECK(released->state.thumb_ry == 0);
+    app.Shutdown();
+  }
+}
+
+REX_TEST_CASE("a healthy pad connecting while a key is held drops no read", "[hid]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "fake_a";
+  app.configure = [&](rex::ui::IUISystem&) {
+    REQUIRE(app.GetInput().GetSettings().shared_pads.SetText(rex::SettingLayer::kTitle, "true"));
+  };
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  REQUIRE(input.GetSettings().mnk_mode.Set(true));
+
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kA);
+  app.Pump();
+  CHECK(input.GetState(0)->state.thumb_lx == -INT16_MAX);
+
+  // Plug in a healthy resting controller while A is held: none of the settling reads drop A.
+  g_fake[0].devices = {MakePad(1, 0, "Xbox")};
+  g_fake[0].states[1] = {};
+  ++g_fake[0].revision;
+  for (int i = 0; i < 6; ++i) {
+    CHECK(input.GetState(0)->state.thumb_lx == -INT16_MAX);
+  }
+  app.Shutdown();
+}
+
+REX_TEST_CASE("stick gate logs once per pad when held back and when let through", "[hid]") {
+  g_fake = {};
+  Run(
+      "fake_a",
+      [](rex::hid::IInputSystem& input) {
+        WarningSink sink;
+        auto sink_guard = REX_LOGGER().AddSink(sink);
+
+        // Normal resting pad produces no stick hold-back or let-through logs.
+        g_fake[0].devices = {MakePad(1, 0, "Resting"), MakePad(2, -1, "StuckPad")};
+        g_fake[0].states[1] = {};
+        g_fake[0].states[2] = {};
+        g_fake[0].states[2].thumb_rx = 18000;
+        ++g_fake[0].revision;
+        for (int i = 0; i < 6; ++i) {
+          REQUIRE(input.GetState(0));
+        }
+
+        // Center StuckPad for 4 reads -> lets through and logs once.
+        g_fake[0].states[2].thumb_rx = 0;
+        for (int i = 0; i < 4; ++i) {
+          REQUIRE(input.GetState(0));
+        }
+        g_fake[0].states[2].thumb_rx = 22000;
+        REQUIRE(input.GetState(0));
+
+        REX_LOGGER().Flush();
+        sink_guard.Reset();
+
+        const std::vector<std::string> lines = sink.Take();
+        int held_lines = 0;
+        int let_lines = 0;
+        int resting_lines = 0;
+        for (const std::string& line : lines) {
+          if (line.find("held back until seen at rest") != std::string::npos) {
+            if (line.find("StuckPad") != std::string::npos) ++held_lines;
+            if (line.find("Resting") != std::string::npos) ++resting_lines;
+          }
+          if (line.find("let through.") != std::string::npos) {
+            if (line.find("StuckPad") != std::string::npos) ++let_lines;
+            if (line.find("Resting") != std::string::npos) ++resting_lines;
+          }
+        }
+        CHECK(resting_lines == 0);
+        CHECK(held_lines == 1);
+        CHECK(let_lines == 1);
+      },
+      /*shared=*/true);
 }

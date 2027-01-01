@@ -31,6 +31,9 @@ namespace rex::hid::detail {
 inline constexpr u32 kMaxUsers = rex::hid::IInputSystem::kMaxUsers;
 inline constexpr u32 kSyntheticOrdinal = UINT32_MAX;
 inline constexpr i32 kThumbDeadzone = 7849;
+inline constexpr i32 kLeftStickRestRadius = 7849;
+inline constexpr i32 kRightStickRestRadius = 8689;
+inline constexpr int kStickRestReads = 4;
 inline constexpr u8 kTriggerThreshold = 30;
 inline constexpr i32 kThumbKeyThreshold = 0x4E00;
 inline constexpr u8 kTriggerKeyThreshold = 0x1F;
@@ -47,38 +50,61 @@ inline constexpr u16 kKeystrokeCtrl = 0x0010;
 inline constexpr u16 kKeystrokeAlt = 0x0020;
 inline constexpr u16 kKeystrokeValidUnicode = 0x1000;
 
+struct TouchGateResult {
+  bool buttons_or_triggers_held = false;
+  bool left_held = false;      /**< Left stick was held back for the first time on this read. */
+  bool right_held = false;     /**< Right stick was held back for the first time on this read. */
+  bool left_released = false;  /**< Held left stick is now let through. */
+  bool right_released = false; /**< Held right stick is now let through. */
+};
+
 /**
- * Keeps the controls of one pad that nobody has touched out of the merge. Some devices report a
- * stick at the end of its travel while nothing holds it (a vJoy device with no feeder program), and
- * the merge takes the larger deflection, so such a device would steer for the pad in the player's
- * hands. Not for XInput pads, whose readings are the hardware's from the first one.
+ * Keeps stuck sticks and held startup controls of one pad out of the merge.
  *
- * A stick axis at an end counts for nothing until that axis has been seen well away from where it
- * was first read, or back from the end. A trigger or a button held at the first reading counts for
- * nothing until it has moved or been let go. The SDL driver's readings start empty and fill in as
- * the pad reports, so with it this last part seldom applies; the stick rule does not depend on it.
- * Everything else passes through unchanged.
+ * Each stick counts once both axes have been seen inside its dead zone for kStickRestReads
+ * consecutive reads, or per axis once an axis seen at an end has come back below 24000 (so pedals
+ * mapped onto a stick axis unlock on a fast press without resting near the middle). Until then,
+ * gated stick axes report 0. Applies to every physical pad (SDL and XInput), never to synthetic
+ * sources (keyboard and mouse, idle pad). For non-XInput pads, buttons and triggers held on the
+ * first reading also wait until moved or released.
  */
 class TouchGate {
  public:
   /**
    * Changes a reading in place.
    *
-   * @return True while something of this reading is being kept out.
+   * @param gate_buttons_and_triggers False for XInput pads, whose buttons and triggers pass
+   *                                  immediately while their sticks still use the stick gate.
    */
-  bool Apply(rex::hid::PadState& state);
+  TouchGateResult Apply(rex::hid::PadState& state, bool gate_buttons_and_triggers = true);
 
   /** Takes the held buttons out of a set of presses. Valid after Apply. */
   u16 FilterButtons(u16 buttons) const { return static_cast<u16>(buttons & ~held_buttons_); }
 
  private:
-  bool ApplyAxis(u32 index, i16 first, i16& value);
+  struct AxisState {
+    bool pinned = false; /**< Seen at an end (|value| >= kAxisEnd). */
+    bool live = false;   /**< Unlocked by returning from an end or with its stick at rest. */
+  };
+
+  struct StickState {
+    int rest_reads = 0;
+    bool ready = false;
+    bool held_back = false;
+    bool logged_released = false;
+    AxisState x{};
+    AxisState y{};
+  };
+
+  static bool ApplyAxis(AxisState& axis, i16& value, bool& unlocked);
+  static void ApplyStick(StickState& stick, i16& x, i16& y, i32 radius, bool& became_held,
+                         bool& became_ready);
   bool ApplyTrigger(bool& held, u8 first, u8& value);
 
   bool started_ = false;
   rex::hid::PadState first_;
-  u8 pinned_ = 0; /**< Axes that have been at an end, one bit each. */
-  u8 live_ = 0;   /**< Axes that count whatever they read. */
+  StickState left_stick_;
+  StickState right_stick_;
   u16 held_buttons_ = 0;
   bool held_left_ = false;
   bool held_right_ = false;
