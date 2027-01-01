@@ -77,9 +77,12 @@ class TouchGate {
    * @param gate_buttons_and_triggers False for XInput pads, whose buttons and triggers pass
    *                                  immediately while their sticks still use the stick gate.
    * @param number Which read of the device this is, as in PadSample.
+   * @param opening What the pad held when opened, as in PadSample. Without it the first reading
+   *                says what was held.
    */
   TouchGateResult Apply(rex::hid::PadState& state, bool gate_buttons_and_triggers = true,
-                        std::optional<u64> number = std::nullopt);
+                        std::optional<u64> number = std::nullopt,
+                        const std::optional<rex::hid::PadOpening>& opening = std::nullopt);
 
   /** Takes the held buttons out of a set of presses. Valid after Apply. */
   u16 FilterButtons(u16 buttons) const { return static_cast<u16>(buttons & ~held_buttons_); }

@@ -130,20 +130,31 @@ bool TouchGate::ApplyTrigger(bool& held, u8 first, u8& value) {
 }
 
 TouchGateResult TouchGate::Apply(rex::hid::PadState& state, bool gate_buttons_and_triggers,
-                                 std::optional<u64> number) {
+                                 std::optional<u64> number,
+                                 const std::optional<rex::hid::PadOpening>& opening) {
   TouchGateResult result;
   // Several calls can see one reading of the device, and before the first one there is nothing to
   // count.
-  const bool read_yet = !number || *number != 0;
-  const bool new_reading = !number || (read_yet && *number != last_number_);
+  const bool new_reading = !number || (*number != 0 && *number != last_number_);
   last_number_ = number.value_or(0);
   if (gate_buttons_and_triggers) {
     if (!started_) {
-      started_ = read_yet;
+      started_ = true;
       first_ = state;
-      held_buttons_ |= state.buttons;
-      held_left_ |= state.left_trigger >= kTriggerThreshold;
-      held_right_ |= state.right_trigger >= kTriggerThreshold;
+      if (opening) {
+        first_.buttons = opening->buttons;
+        first_.left_trigger = opening->left_trigger;
+        first_.right_trigger = opening->right_trigger;
+      }
+      held_buttons_ = first_.buttons;
+      held_left_ = first_.left_trigger >= kTriggerThreshold;
+      held_right_ = first_.right_trigger >= kTriggerThreshold;
+    }
+    if (opening) {
+      // Let go since the open, even between two reads: what is down now is new.
+      held_buttons_ = static_cast<u16>(held_buttons_ & opening->buttons);
+      held_left_ = held_left_ && opening->left_trigger != 0;
+      held_right_ = held_right_ && opening->right_trigger != 0;
     }
     held_buttons_ = static_cast<u16>(held_buttons_ & state.buttons);
     result.buttons_or_triggers_held = held_buttons_ != 0;

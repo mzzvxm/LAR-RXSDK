@@ -54,7 +54,7 @@ REX_TEST_CASE("a button down when its pad was opened is a level and no press", "
   Run("fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = rex::test_input::Buttons(rex::hid::kPadA);
-    g_fake[0].held_since_open[1] = rex::hid::kPadA;
+    g_fake[0].openings[1] = {.buttons = rex::hid::kPadA};
     ++g_fake[0].revision;
 
     // An XInput pad's buttons pass at once.
@@ -62,7 +62,7 @@ REX_TEST_CASE("a button down when its pad was opened is a level and no press", "
     CHECK(input.TakePadPresses(0).value_or(0xFFFF) == 0);
 
     g_fake[0].states[1] = rex::test_input::Buttons(0);
-    g_fake[0].held_since_open[1] = 0;
+    g_fake[0].openings[1] = {};
     REQUIRE(input.GetState(0).has_value());
     g_fake[0].states[1] = rex::test_input::Buttons(rex::hid::kPadA);
     CHECK(input.TakePadPresses(0).value_or(0) == rex::hid::kPadA);
@@ -132,5 +132,52 @@ REX_TEST_CASE("a button a menu consumed stays consumed through a stall", "[hid]"
     REQUIRE(input.GetState(0).has_value());
     g_fake[0].unavailable.clear();
     CHECK(input.GetState(0)->state.buttons == 0);
+  });
+}
+
+REX_TEST_CASE("what goes down after a pad was opened is a press, however late the title reads",
+              "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    // Opened with nothing held. The title's first read sees no device read yet.
+    g_fake[0].devices = {MakePad(1, -1)};
+    g_fake[0].openings[1] = {};
+    g_fake[0].numbers[1] = 0;
+    g_fake[0].states[1] = PadState{};
+    ++g_fake[0].revision;
+    REQUIRE(input.GetState(0).has_value());
+
+    PadState down = rex::test_input::Buttons(rex::hid::kPadA);
+    down.right_trigger = 255;
+    g_fake[0].states[1] = down;
+    g_fake[0].numbers[1] = 1;
+    const auto read = input.GetState(0);
+    CHECK(read->state.buttons == rex::hid::kPadA);
+    CHECK(read->state.right_trigger == 255);
+
+    // And when the first read of all comes long after the open.
+    g_fake[0].devices = {MakePad(2, -1)};
+    g_fake[0].openings[2] = {};
+    g_fake[0].numbers[2] = 200;
+    g_fake[0].states[2] = down;
+    ++g_fake[0].revision;
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+    CHECK(input.GetState(0)->state.right_trigger == 255);
+  });
+}
+
+REX_TEST_CASE("what a pad held when opened is ignored until it is let go", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, -1)};
+    g_fake[0].openings[1] = {.buttons = rex::hid::kPadA, .right_trigger = 255};
+    PadState held = rex::test_input::Buttons(rex::hid::kPadA);
+    held.right_trigger = 255;
+    g_fake[0].states[1] = held;
+    ++g_fake[0].revision;
+    CHECK(input.GetState(0)->state.buttons == 0);
+    CHECK(input.GetState(0)->state.right_trigger == 0);
+    // Let go and down again between two reads: the driver no longer lists it.
+    g_fake[0].openings[1] = {};
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+    CHECK(input.GetState(0)->state.right_trigger == 255);
   });
 }

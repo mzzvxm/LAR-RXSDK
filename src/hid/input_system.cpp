@@ -304,7 +304,7 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
     const bool physical = device != nullptr && !device->synthetic;
     const bool gate_buttons = physical && device->pad.identity.xinput_slot < 0;
     if (physical) {
-      const detail::TouchGateResult gate_result = device->gate.Apply(*state, gate_buttons, sample->number);
+      const detail::TouchGateResult gate_result = device->gate.Apply(*state, gate_buttons, sample->number, sample->opening);
       if (gate_result.left_held || gate_result.right_held) {
         const char* which = (gate_result.left_held && gate_result.right_held)
                                 ? "left and right sticks"
@@ -349,7 +349,9 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
       // An edge may arrive after the state snapshot. Remember it for the next
       // level check, which would otherwise synthesize the same edge.
       const u16 reported_buttons = static_cast<u16>(state->buttons | pressed);
-      device->seen_buttons |= sample->held_since_open;
+      if (sample->opening) {
+        device->seen_buttons |= sample->opening->buttons;
+      }
       pressed |= static_cast<u16>(state->buttons & ~device->seen_buttons);
       device->seen_buttons = reported_buttons;
     }

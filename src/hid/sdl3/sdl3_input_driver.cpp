@@ -55,6 +55,8 @@ constexpr u32 kRumbleDurationMs = 0xFFFF;
 constexpr size_t kMaxEventsBeforeFlush = 64;
 // A connected pad that would not open is tried again this many times, this far apart.
 constexpr int kOpenRetries = 5;
+// A trigger below this is let go, as the input system's own threshold has it.
+constexpr u8 kTriggerLetGo = 30;
 constexpr u64 kOpenRetryMs = 1000;
 // How long a call waits for the read it asked for, when the reader was free: a healthy pad is read
 // in far less, so the call returns what that read found. A reader that takes longer is not waited for.
@@ -283,7 +285,7 @@ struct SDL3InputDriver::State {
     u16 presses = 0;
     i32 xinput_slot = -1;
     u64 reads = 0;  // device reads since the open
-    u16 held_since_open = 0;
+    PadOpening opening;
   };
 
   // One pad as the title's calls see it.
@@ -293,7 +295,7 @@ struct SDL3InputDriver::State {
     PadState state;
     u16 presses = 0;
     u64 reads = 0;
-    u16 held_since_open = 0;
+    PadOpening opening;
     std::optional<PadVibration> wanted_vibration;  // not yet handed to SDL
     u64 vibration_number = 0;                      // counts the requests
     bool vibration_refused = false;                // SDL's answer to the last one it was given
@@ -529,7 +531,8 @@ bool SDL3InputDriver::State::OpenLocked(SDL_JoystickID instance) {
       controller.state.buttons = static_cast<u16>(controller.state.buttons | kButtonLookup[button]);
     }
   }
-  controller.held_since_open = controller.state.buttons;
+  controller.opening = {controller.state.buttons, controller.state.left_trigger,
+                        controller.state.right_trigger};
   controllers.push_back(controller);
   devices_dirty = true;
   return true;
@@ -550,6 +553,12 @@ void SDL3InputDriver::State::OnGamepadRemovedLocked(const SDL_Event& event) {
 void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
   if (Controller* controller = FindByInstance(event.gaxis.which)) {
     SetAxis(controller->state, event.gaxis.axis, event.gaxis.value);
+    if (controller->state.left_trigger < kTriggerLetGo) {
+      controller->opening.left_trigger = 0;
+    }
+    if (controller->state.right_trigger < kTriggerLetGo) {
+      controller->opening.right_trigger = 0;
+    }
   }
 }
 
@@ -564,7 +573,7 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
     controller->presses = static_cast<u16>(controller->presses | bit);
   } else {
     controller->state.buttons = static_cast<u16>(controller->state.buttons & ~bit);
-    controller->held_since_open = static_cast<u16>(controller->held_since_open & ~bit);
+    controller->opening.buttons = static_cast<u16>(controller->opening.buttons & ~bit);
   }
 }
 
@@ -675,7 +684,7 @@ void SDL3InputDriver::State::PublishLocked() {
       if (pad.device.id == controller.id) {
         pad.state = controller.state;
         pad.reads = controller.reads;
-        pad.held_since_open = controller.held_since_open;
+        pad.opening = controller.opening;
         pad.presses = static_cast<u16>(pad.presses | std::exchange(controller.presses, u16{0}));
       }
     }
@@ -1118,7 +1127,7 @@ Result<PadSample> SDL3InputDriver::ReadDevice(PadDeviceID id) {
         return PadSample{.available = false};
       }
       return PadSample{
-          .state = pad.state, .number = pad.reads, .held_since_open = pad.held_since_open};
+          .state = pad.state, .number = pad.reads, .opening = pad.opening};
     }
   }
   return std::unexpected(NotConnected());

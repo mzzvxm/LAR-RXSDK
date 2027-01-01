@@ -229,7 +229,8 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad is opened with what SDL already knows 
   REQUIRE(first.has_value());
   CHECK(first->state.thumb_lx == 18000);
   CHECK(first->state.buttons == rex::hid::kPadA);
-  CHECK(first->held_since_open == rex::hid::kPadA);
+  REQUIRE(first->opening.has_value());
+  CHECK(first->opening->buttons == rex::hid::kPadA);
   CHECK(driver->TakeDevicePresses(id) == 0);
   REQUIRE(first->number.has_value());
 
@@ -249,7 +250,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad is opened with what SDL already knows 
   std::this_thread::sleep_for(std::chrono::milliseconds(20));
   static_cast<void>(driver->ReadDevice(id));
   std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  CHECK(driver->ReadDevice(id)->held_since_open == 0);
+  CHECK(driver->ReadDevice(id)->opening->buttons == 0);
   REQUIRE(SDL_SetJoystickVirtualButton(pad.stick, SDL_GAMEPAD_BUTTON_SOUTH, true));
   std::this_thread::sleep_for(std::chrono::milliseconds(20));
   static_cast<void>(driver->ReadDevice(id));

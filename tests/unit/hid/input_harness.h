@@ -48,7 +48,7 @@ struct FakeState {
   std::map<u64, rex::hid::PadState> states;
   std::map<u64, u16> presses;
   std::map<u64, u64> numbers; /**< The read each state came from, for a pad that says. */
-  std::map<u64, u16> held_since_open;
+  std::map<u64, rex::hid::PadOpening> openings;
   std::set<u64> unavailable; /**< Pads that are there and cannot be read. */
   std::function<void()> before_take_presses;
   u64 revision = 1;
@@ -93,7 +93,9 @@ class FakeDriver final : public rex::hid::IInputDriver {
     if (const auto found = g_fake[N].numbers.find(id.value); found != g_fake[N].numbers.end()) {
       sample.number = found->second;
     }
-    sample.held_since_open = g_fake[N].held_since_open[id.value];
+    if (const auto found = g_fake[N].openings.find(id.value); found != g_fake[N].openings.end()) {
+      sample.opening = found->second;
+    }
     if (g_fake[N].unavailable.contains(id.value)) {
       sample = rex::hid::PadSample{.available = false};
     }

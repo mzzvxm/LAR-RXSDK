@@ -25,6 +25,16 @@ namespace rex::hid {
 /** The memory tag of input devices, named "HID". */
 inline constexpr memory::Tag kHID{6};
 
+/**
+ * The buttons and triggers that were down when a pad was opened and have stayed down since. They are
+ * levels, not presses. Whatever goes down later, or again, is not in it.
+ */
+struct PadOpening {
+  u16 buttons = 0;
+  u8 left_trigger = 0;  /**< The value at the open, 0 once let go. */
+  u8 right_trigger = 0; /**< The value at the open, 0 once let go. */
+};
+
 /** One reading of a pad, with where it came from. */
 struct PadSample {
   PadState state{};
@@ -38,8 +48,8 @@ struct PadSample {
    * the device has not been read yet. Without a number every call is a reading of its own.
    */
   std::optional<u64> number{};
-  /** Buttons that were down when the pad was opened and still are. They are not presses. */
-  u16 held_since_open = 0;
+  /** What the pad held when it was opened, for a driver that knows. */
+  std::optional<PadOpening> opening{};
 };
 
 /**
