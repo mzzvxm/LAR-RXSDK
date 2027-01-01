@@ -12,6 +12,7 @@
 #include <chrono>
 #include <functional>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <memory>
 #include <thread>
@@ -372,5 +373,24 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a start while an old reader is stuck fails a
   // Once the device answers, the next start works.
   CHECK(WaitFor([this] { return driver->Initialize(context).has_value(); }));
   CHECK(FindPad());
+  driver->Shutdown();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 a remapped pad's capabilities are read again", "[hid][sdl3]") {
+  VirtualPad pad;
+  Start();
+  REQUIRE(FindPad());
+  constexpr u16 kNoNavigation = 0x0010;
+  REQUIRE((driver->GetDeviceCapabilities(id)->flags & kNoNavigation) == 0);
+
+  char guid[64] = {};
+  SDL_GUIDToString(SDL_GetJoystickGUIDForID(pad.instance), guid, sizeof(guid));
+  const std::string mapping =
+      std::string(guid) + "," + kPadName + ",a:b0,b:b1,x:b2,y:b3,leftx:a0,lefty:a1,";
+  REQUIRE(SDL_SetGamepadMapping(pad.instance, mapping.c_str()));
+  CHECK(WaitFor([this] {
+    const auto caps = driver->GetDeviceCapabilities(id);
+    return caps && (caps->flags & kNoNavigation) != 0;
+  }));
   driver->Shutdown();
 }

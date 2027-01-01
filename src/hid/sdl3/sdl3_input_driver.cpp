@@ -259,6 +259,11 @@ void StopAndClose(SDL_Gamepad* gamepad) {
   SDL_CloseGamepad(gamepad);
 }
 
+// The events after which what a pad is or has may differ, with the same pads connected.
+bool ChangesDescription(u32 type) {
+  return type == SDL_EVENT_GAMEPAD_REMAPPED || type == SDL_EVENT_JOYSTICK_BATTERY_UPDATED;
+}
+
 // What drivers before this one left: readers still inside a device call, and starts of SDL that
 // nothing has undone.
 std::atomic<int> g_readers_left_behind{0};
@@ -399,6 +404,7 @@ std::unique_lock<std::mutex> SDL3InputDriver::State::DrainAndLock() {
   bool devices_changed = false;
   for (const SDL_Event& event : events) {
     devices_changed |= IsDeviceEvent(event.type);
+    devices_dirty |= ChangesDescription(event.type);
     ProcessEventLocked(event);
   }
   if (devices_changed) {
