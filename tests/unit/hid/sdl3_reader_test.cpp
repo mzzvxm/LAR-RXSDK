@@ -41,6 +41,7 @@ constexpr const char* kPadName = "ReXGlue reader test pad";
 struct Device {
   std::atomic<u32> motors{0};  // low motor << 16 | high motor
   std::atomic<int> refuse_stops{0};
+  std::atomic<int> starts{0};  // requests that ran the motors
   std::atomic<bool> stop_answering{false};
   std::atomic<bool> answer_again{false};
   std::atomic<bool> waiting{false};
@@ -56,6 +57,7 @@ struct Device {
       --device->refuse_stops;
       return false;
     }
+    device->starts += (low != 0 || high != 0) ? 1 : 0;
     device->motors = (u32{low} << 16) | high;
     return true;
   }
@@ -138,6 +140,7 @@ struct VirtualPad {
     desc.name = kPadName;
     g_device.motors = 0;
     g_device.refuse_stops = 0;
+    g_device.starts = 0;
     g_device.stop_answering = false;
     g_device.answer_again = false;
     desc.userdata = &g_device;
@@ -266,6 +269,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 Shutdown stops the motors of a pad others ho
   REQUIRE(FindPad());
   REQUIRE(driver->SetDeviceVibration(id, {0x4000, 0x4000}).has_value());
   REQUIRE(WaitFor([] { return g_device.motors != 0; }));
+  g_device.refuse_stops = 2;  // and the first tries are refused
   driver->Shutdown();
   CHECK(g_device.motors == 0);
 }
@@ -276,7 +280,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a stop the pad refused is tried again", "[hi
   REQUIRE(FindPad());
   REQUIRE(driver->SetDeviceVibration(id, {0x4000, 0x4000}).has_value());
   REQUIRE(WaitFor([] { return g_device.motors != 0; }));
-  g_device.refuse_stops = 1;
+  g_device.refuse_stops = 7;  // more than one turn tries
   static_cast<void>(driver->SetDeviceVibration(id, {}));
   CHECK(WaitFor([this] {
     static_cast<void>(driver->GetDeviceState(id));
@@ -420,5 +424,37 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a silent pad's reads are counted after the s
   Start();
   REQUIRE(FindPad());
   CHECK(WaitFor([this] { return driver->ReadDevice(id)->number.value_or(0) >= 4; }));
+  driver->Shutdown();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 a refused stop from a paused title is tried again unasked",
+                     "[hid][sdl3]") {
+  const ReadByEventLoop by_event_loop;
+  VirtualPad pad;
+  Start();
+  REQUIRE(FindPad());
+  context.RunPosted();
+  REQUIRE(driver->SetDeviceVibration(id, {0x4000, 0x4000}).has_value());
+  context.RunPosted();
+  REQUIRE(g_device.motors != 0);
+  g_device.refuse_stops = 2;
+  static_cast<void>(driver->SetDeviceVibration(id, {}));
+  context.RunPosted();
+  CHECK(g_device.motors == 0);
+  driver->Shutdown();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 a start waiting for SDL is not sent after a newer stop",
+                     "[hid][sdl3]") {
+  VirtualPad pad;
+  Start();
+  REQUIRE(FindPad());
+  SDL_LockJoysticks();  // someone else is inside SDL
+  static_cast<void>(driver->SetDeviceVibration(id, {0x4000, 0x4000}));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  static_cast<void>(driver->SetDeviceVibration(id, {}));
+  SDL_UnlockJoysticks();
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  CHECK(g_device.starts == 0);
   driver->Shutdown();
 }
