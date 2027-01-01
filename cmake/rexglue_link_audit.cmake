@@ -200,7 +200,7 @@ function (rexglue_audit_host_service_links)
       "rexui=rexbase"
       "rexxbdm=rexbase|rexppc|simde"
       "rexapu-sdl3=rexbase|SDL3::SDL3"
-      "rexhid-sdl3=rexbase|SDL3::SDL3"
+      "rexhid-sdl3=rexbase|SDL3::SDL3|${CMAKE_DL_LIBS}"
       "rexhid-xinput=rexbase"
       "${ui_sdl3_allowed}"
   )
