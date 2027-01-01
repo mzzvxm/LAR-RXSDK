@@ -272,6 +272,20 @@ bool StopMotors(SDL_Gamepad* gamepad) {
   return true;
 }
 
+// Everything SDL knows of where a pad is now.
+PadState ReadLevels(SDL_Gamepad* gamepad) {
+  PadState state;
+  for (int axis = 0; axis < SDL_GAMEPAD_AXIS_COUNT; ++axis) {
+    SetAxis(state, axis, SDL_GetGamepadAxis(gamepad, static_cast<SDL_GamepadAxis>(axis)));
+  }
+  for (size_t button = 0; button < kButtonLookup.size(); ++button) {
+    if (SDL_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(button))) {
+      state.buttons = static_cast<u16>(state.buttons | kButtonLookup[button]);
+    }
+  }
+  return state;
+}
+
 // Stops the motors, then closes. The close alone leaves them running while anyone else holds the pad
 // open.
 void StopAndClose(SDL_Gamepad* gamepad) {
@@ -281,7 +295,8 @@ void StopAndClose(SDL_Gamepad* gamepad) {
 
 // The events after which what a pad is or has may differ, with the same pads connected.
 bool ChangesDescription(u32 type) {
-  return type == SDL_EVENT_GAMEPAD_REMAPPED || type == SDL_EVENT_JOYSTICK_BATTERY_UPDATED;
+  return type == SDL_EVENT_GAMEPAD_REMAPPED || type == SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED ||
+         type == SDL_EVENT_JOYSTICK_BATTERY_UPDATED;
 }
 
 struct JoystickLock {
@@ -430,10 +445,24 @@ std::unique_lock<std::mutex> SDL3InputDriver::State::DrainAndLock() {
   }
   std::unique_lock<std::mutex> guard(mutex);
   bool devices_changed = false;
+  std::vector<SDL_JoystickID> remapped;
   for (const SDL_Event& event : events) {
+    if (event.type == SDL_EVENT_GAMEPAD_REMAPPED) {
+      remapped.push_back(event.gdevice.which);
+    }
     devices_changed |= IsDeviceEvent(event.type);
     devices_dirty |= ChangesDescription(event.type);
     ProcessEventLocked(event);
+  }
+  // A button held under the old mapping is never released under its old name, so the levels are
+  // read again and what the batch counted as presses is dropped.
+  for (const SDL_JoystickID instance : remapped) {
+    if (Controller* controller = FindByInstance(instance)) {
+      controller->state = ReadLevels(controller->sdl);
+      controller->presses = 0;
+      controller->opening.buttons =
+          static_cast<u16>(controller->opening.buttons & controller->state.buttons);
+    }
   }
   if (devices_changed) {
     open_retries = kOpenRetries;
@@ -548,15 +577,7 @@ bool SDL3InputDriver::State::OpenLocked(SDL_JoystickID instance) {
     SDL_SetGamepadPlayerIndex(gamepad, free_index);
   }
   // SDL may know where the pad is already and send no event for it until something moves.
-  for (int axis = 0; axis < SDL_GAMEPAD_AXIS_COUNT; ++axis) {
-    SetAxis(controller.state, axis,
-            SDL_GetGamepadAxis(gamepad, static_cast<SDL_GamepadAxis>(axis)));
-  }
-  for (size_t button = 0; button < kButtonLookup.size(); ++button) {
-    if (SDL_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(button))) {
-      controller.state.buttons = static_cast<u16>(controller.state.buttons | kButtonLookup[button]);
-    }
-  }
+  controller.state = ReadLevels(gamepad);
   controller.opening = {controller.state.buttons, controller.state.left_trigger,
                         controller.state.right_trigger};
   controller.opened_ns = SDL_GetTicksNS();

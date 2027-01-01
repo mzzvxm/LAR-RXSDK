@@ -513,3 +513,25 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 requests during the UI thread's turn do not 
   g_device.every_running = nullptr;
   driver->Shutdown();
 }
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 a remap leaves no button down under its old name",
+                     "[hid][sdl3]") {
+  VirtualPad pad;
+  Start();
+  REQUIRE(FindPad());
+  REQUIRE(SDL_SetJoystickVirtualButton(pad.stick, 0, true));
+  REQUIRE(WaitFor([this] {
+    return driver->ReadDevice(id)->state.buttons == rex::hid::kPadA;
+  }));
+
+  char guid[64] = {};
+  SDL_GUIDToString(SDL_GetJoystickGUIDForID(pad.instance), guid, sizeof(guid));
+  const std::string mapping = std::string(guid) + "," + kPadName + ",a:b1,b:b0,leftx:a0,lefty:a1,";
+  REQUIRE(SDL_SetGamepadMapping(pad.instance, mapping.c_str()));
+  CHECK(WaitFor([this] {
+    return driver->ReadDevice(id)->state.buttons == rex::hid::kPadB;
+  }));
+  REQUIRE(SDL_SetJoystickVirtualButton(pad.stick, 0, false));
+  CHECK(WaitFor([this] { return driver->ReadDevice(id)->state.buttons == 0; }));
+  driver->Shutdown();
+}
