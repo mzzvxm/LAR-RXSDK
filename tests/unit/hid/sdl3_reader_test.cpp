@@ -164,6 +164,12 @@ struct Fixture {
   }
 
   void Start() {
+    Make();
+    REQUIRE(driver->Initialize(context).has_value());
+  }
+
+  void Make() {
+    driver.reset();
     for (const rex::DriverRegistration* registration :
          rex::test::GetRegistrations(group, rex::DriverType::kInput)) {
       if (registration->name == "sdl3") {
@@ -172,7 +178,15 @@ struct Fixture {
       }
     }
     REQUIRE(driver);
-    REQUIRE(driver->Initialize(context).has_value());
+  }
+
+  /** Has the reader stuck in the device, as it is when a pad stops answering. */
+  void StopAnswering() {
+    g_device.stop_answering = true;
+    REQUIRE(WaitFor([this] {
+      static_cast<void>(driver->GetDeviceRevision());
+      return g_device.waiting.load();
+    }));
   }
 
   bool FindPad() {
@@ -276,11 +290,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a stop asked while the pad does not answer s
   REQUIRE(FindPad());
   REQUIRE(driver->SetDeviceVibration(id, {0x4000, 0x4000}).has_value());
   REQUIRE(WaitFor([] { return g_device.motors != 0; }));
-  g_device.stop_answering = true;
-  REQUIRE(WaitFor([this] {
-    static_cast<void>(driver->GetDeviceRevision());
-    return g_device.waiting.load();
-  }));
+  StopAnswering();
   static_cast<void>(driver->SetDeviceVibration(id, {}));
   driver->Shutdown();
   driver.reset();
@@ -324,5 +334,43 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pump stuck in a device makes the pads unre
   REQUIRE(waiting);
   REQUIRE(sample.has_value());
   CHECK_FALSE(sample->available);
+  driver->Shutdown();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 a driver destroyed with a stuck reader is remembered",
+                     "[hid][sdl3][stalled]") {
+  VirtualPad pad;
+  Start();
+  REQUIRE(FindPad());
+  StopAnswering();
+  driver.reset();  // without Shutdown
+  Make();
+  const auto from = Clock::now();
+  const auto started = driver->Initialize(context);
+  const auto took = Clock::now() - from;
+  g_device.answer_again = true;
+  CHECK_FALSE(started.has_value());
+  CHECK(took < std::chrono::milliseconds(500));
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+}
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 a start while an old reader is stuck fails at once",
+                     "[hid][sdl3][stalled]") {
+  VirtualPad pad;
+  Start();
+  REQUIRE(FindPad());
+  StopAnswering();
+  driver->Shutdown();
+  Make();
+  const auto from = Clock::now();
+  const auto started = driver->Initialize(context);
+  const auto took = Clock::now() - from;
+  g_device.answer_again = true;
+  CHECK_FALSE(started.has_value());
+  CHECK(took < std::chrono::milliseconds(500));
+
+  // Once the device answers, the next start works.
+  CHECK(WaitFor([this] { return driver->Initialize(context).has_value(); }));
+  CHECK(FindPad());
   driver->Shutdown();
 }

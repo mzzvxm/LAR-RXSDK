@@ -187,16 +187,16 @@ i32 GetXInputSlot([[maybe_unused]] SDL_Gamepad* gamepad) {
 }
 
 // Keeps this library, and SDL with it, mapped: a reader left inside a device call returns into them.
-void PinThisModule() {
+bool PinThisModule() {
 #if REX_PLATFORM_WIN32
   HMODULE module = nullptr;
-  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                     reinterpret_cast<LPCWSTR>(&PinThisModule), &module);
+  return GetModuleHandleExW(
+             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+             reinterpret_cast<LPCWSTR>(&PinThisModule), &module) != 0;
 #else
   Dl_info info{};
-  if (dladdr(reinterpret_cast<const void*>(&PinThisModule), &info) && info.dli_fname) {
-    dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);
-  }
+  return dladdr(reinterpret_cast<const void*>(&PinThisModule), &info) && info.dli_fname &&
+         dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE) != nullptr;
 #endif
 }
 
@@ -258,6 +258,11 @@ void StopAndClose(SDL_Gamepad* gamepad) {
   SDL_RumbleGamepad(gamepad, 0, 0, 0);
   SDL_CloseGamepad(gamepad);
 }
+
+// What drivers before this one left: readers still inside a device call, and starts of SDL that
+// nothing has undone.
+std::atomic<int> g_readers_left_behind{0};
+std::atomic<int> g_starts_left_behind{0};
 
 }  // namespace
 
@@ -328,6 +333,7 @@ struct SDL3InputDriver::State {
   bool read_wanted = false;
   bool stop = false;
   bool exited = false;
+  bool left_behind = false;
   std::atomic<u64> served{0};
   std::atomic<u64> busy_since_ns{0};  // when the read under way began, 0 for none
   std::atomic<bool> stall_told{false};
@@ -356,6 +362,7 @@ struct SDL3InputDriver::State {
   bool Stalled() const;
   void ReaderMain();
   bool StopReader();
+  bool RetireReader();
 };
 
 bool SDL3InputDriver::State::EventWatch(void* userdata, SDL_Event* event) {
@@ -857,6 +864,9 @@ void SDL3InputDriver::State::ReaderMain() {
   SDL_UnlockJoysticks();
   lock.lock();
   exited = true;
+  if (left_behind) {
+    --g_readers_left_behind;
+  }
   reader_done.notify_all();
 }
 
@@ -871,6 +881,11 @@ bool SDL3InputDriver::State::StopReader() {
     stop = true;
     reader_wake.notify_all();
     done = reader_done.wait_for(lock, kReaderExitWait, [this] { return exited; });
+    if (!done) {
+      left_behind = true;
+      ++g_readers_left_behind;
+      g_starts_left_behind += gamepad_up ? 1 : 0;
+    }
   }
   if (done) {
     reader.join();
@@ -880,13 +895,26 @@ bool SDL3InputDriver::State::StopReader() {
   return done;
 }
 
+// Stops the reader for Shutdown and the destructor alike. False when it did not come back: a device
+// call has not returned, and closing pads or quitting SDL would wait on the same lock.
+bool SDL3InputDriver::State::RetireReader() {
+  if (StopReader()) {
+    return true;
+  }
+  REXHID_WARN("SDL: a controller is not answering, leaving SDL's gamepads as they are");
+  if (!PinThisModule()) {
+    REXHID_ERROR("SDL: cannot keep the input library loaded for the read still under way");
+  }
+  return false;
+}
+
 SDL3InputDriver::SDL3InputDriver() : SettingOwner("hid.sdl") {}
 
 // The reader keeps the state alive, so a driver dropped without Shutdown has to stop it here.
 SDL3InputDriver::~SDL3InputDriver() {
   if (state_) {
     state_->running = false;
-    state_->StopReader();
+    state_->RetireReader();
     if (state_->events_up) {
       SDL_RemoveEventWatch(&State::EventWatch, state_.get());
     }
@@ -898,6 +926,11 @@ std::string_view SDL3InputDriver::GetName() const {
 }
 
 Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
+  // Starting SDL would wait, on the UI thread, for the lock that reader holds.
+  if (g_readers_left_behind > 0) {
+    return Err(ErrorCategory::kPlatform,
+               "a controller stopped answering and still holds SDL; try again once it answers");
+  }
   REX_TRY_VOID(context.GetSettingsRegistry().Register(*this));
 
   state_ = std::make_shared<State>();
@@ -937,6 +970,11 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
           return;
         }
         state->gamepad_up = true;
+        // Only now that this driver holds SDL itself: the pads stay initialized throughout.
+        for (; g_starts_left_behind > 0; --g_starts_left_behind) {
+          SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+          SDL_QuitSubSystem(SDL_INIT_EVENTS);
+        }
         // Pads that were there already, in case someone else had started the gamepad layer. No
         // event comes for those, so the retries for a failed open are armed here as well.
         {
@@ -995,13 +1033,10 @@ void SDL3InputDriver::Shutdown() {
     return;
   }
   state_->running = false;
-  const bool reader_back = state_->StopReader();
+  const bool reader_back = state_->RetireReader();
   state_->context->GetSettingsRegistry().Unregister(*this);
   std::shared_ptr<State> state = std::move(state_);
   if (!reader_back) {
-    // A device call has not returned. Closing pads or quitting SDL would wait on the same lock.
-    REXHID_WARN("SDL: a controller is not answering, leaving SDL's gamepads as they are");
-    PinThisModule();
     SDL_RemoveEventWatch(&State::EventWatch, state.get());
     return;
   }

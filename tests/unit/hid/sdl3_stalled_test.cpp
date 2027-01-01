@@ -265,7 +265,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 Shutdown returns while a device does not ans
   CHECK(g_device.waiting);
   CHECK(took < std::chrono::seconds(3));
 
-  // Let the reader left behind finish, then put SDL back for the tests that follow.
+  // Let the reader left behind finish. The next driver to start undoes what this one left of SDL.
   g_device.answer_again = true;
   while (g_device.waiting) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -273,5 +273,4 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 Shutdown returns while a device does not ans
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
   SDL_CloseJoystick(stick);
   SDL_DetachVirtualJoystick(instance);
-  SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 }
