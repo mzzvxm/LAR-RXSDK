@@ -85,6 +85,9 @@ struct InputSystem::State {
   std::array<detail::KeystrokeSynth, detail::kMaxUsers> synth;
   std::array<bool, detail::kMaxUsers> connected{};
   std::array<u16, detail::kMaxUsers> consumed{};
+  /** Whether the last read of a user found a pad that cannot be read, and what that pad held. */
+  std::array<bool, detail::kMaxUsers> unreadable{};
+  std::array<u16, detail::kMaxUsers> unreadable_held{};
   std::array<u16, detail::kMaxUsers> presses{};
   std::array<u32, detail::kMaxUsers> packet{};
   std::array<rex::hid::PadState, detail::kMaxUsers> last_state{};
@@ -272,14 +275,29 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
   }
   rex::hid::PadState merged;
   bool any = false;
+  unreadable[user] = false;
+  unreadable_held[user] = 0;
   for (const detail::DeviceKey& key : users[user]) {
     auto sample = sources[key.source]->ReadDevice(key.id);
     if (!sample) {
       continue;
     }
-    rex::hid::PadState* state = &sample->state;
     const auto found = std::ranges::find(devices, key, &detail::Device::key);
     detail::Device* device = found == devices.end() ? nullptr : &*found;
+    if (!sample->available) {
+      // A neutral pad for the title. Its gate and the buttons seen on it stay as they are, so what
+      // is still held when it can be read again is neither new nor at rest.
+      unreadable[user] = true;
+      if (device != nullptr) {
+        unreadable_held[user] |= device->seen_buttons;
+      }
+      if (!any) {
+        merged = {};
+        any = true;
+      }
+      continue;
+    }
+    rex::hid::PadState* state = &sample->state;
     // Synthetic sources (keyboard and mouse, idle pad) are never gated. Physical controllers gate
     // each stick until seen at rest or returned from an end; non-XInput pads also gate buttons and
     // triggers held at connect.
@@ -365,7 +383,7 @@ Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
   if (ui_blocks.load() > 0) {
     state = {};
   } else if (consumed[user] != 0) {
-    consumed[user] &= state.buttons;
+    consumed[user] &= static_cast<u16>(state.buttons | unreadable_held[user]);
     state.buttons = static_cast<u16>(state.buttons & ~consumed[user]);
   }
   u64 signature = 0xCBF29CE484222325ull;
@@ -622,7 +640,8 @@ Result<rex::hid::PadKeystroke> InputSystem::GetKeystroke(u32 user, KeystrokeSour
         }
         if (!result && HasFlags(sources, KeystrokeSource::kPad)) {
           auto reading = state.ReadUserLocked(candidate);
-          if (reading) {
+          // A pad that cannot be read has not let go of anything: no key comes up for it.
+          if (reading && !state.unreadable[candidate]) {
             result = state.synth[candidate].Next(reading->state, Clock::GetGuestUptimeMillis());
           }
         }
@@ -734,7 +753,8 @@ void InputSystem::ReleaseUIBlock() {
       state.RefreshDevicesLocked(events);
       for (u32 user = 0; user < detail::kMaxUsers; ++user) {
         if (auto raw = state.ReadRawLocked(user)) {
-          state.consumed[user] |= raw->buttons;
+          state.consumed[user] |=
+              static_cast<u16>(raw->buttons | state.unreadable_held[user]);
         }
       }
     }

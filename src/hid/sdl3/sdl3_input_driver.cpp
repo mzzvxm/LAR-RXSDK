@@ -1034,7 +1034,7 @@ Result<PadSample> SDL3InputDriver::ReadDevice(PadDeviceID id) {
     if (pad.device.id == id) {
       // Nothing stays held while the pads cannot be read.
       if (stalled) {
-        return PadSample{};
+        return PadSample{.available = false};
       }
       return PadSample{
           .state = pad.state, .number = pad.reads, .held_since_open = pad.held_since_open};

@@ -187,6 +187,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a device that stops answering holds up no ca
   // The title: a hundred times a second, everything it can ask of a pad.
   std::vector<double> calls_ms;
   u32 held_after_a_second = 0;
+  u32 readable_after_a_second = 0;
   const auto began = Clock::now();
   const auto timed = [&calls_ms](auto&& call) {
     const auto from = Clock::now();
@@ -202,6 +203,12 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a device that stops answering holds up no ca
       const auto state = driver->GetDeviceState(id);
       if (state && state->buttons && Clock::now() - began > std::chrono::seconds(1)) {
         ++held_after_a_second;
+      }
+    });
+    timed([&] {
+      const auto sample = driver->ReadDevice(id);
+      if (sample && sample->available && Clock::now() - began > std::chrono::seconds(1)) {
+        ++readable_after_a_second;
       }
     });
     timed([&] { static_cast<void>(driver->TakeDevicePresses(id)); });
@@ -222,6 +229,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a device that stops answering holds up no ca
   CHECK(static_cast<size_t>(over) <= calls_ms.size() / 500);
   CHECK(worst < 50.0);
   CHECK(held_after_a_second == 0);
+  CHECK(readable_after_a_second == 0);
 
   // It answers again, and the button that is still down is reported again.
   g_device.answer_again = true;

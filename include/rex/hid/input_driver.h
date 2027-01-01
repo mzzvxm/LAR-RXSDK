@@ -29,6 +29,11 @@ inline constexpr memory::Tag kHID{6};
 struct PadSample {
   PadState state{};
   /**
+   * False while the pad is there and cannot be read. The title then gets a neutral pad, and what is
+   * known of the pad's sticks and buttons is kept for when it can be read again.
+   */
+  bool available = true;
+  /**
    * Which read of the device the state is. The same number again is the same reading and 0 means
    * the device has not been read yet. Without a number every call is a reading of its own.
    */
