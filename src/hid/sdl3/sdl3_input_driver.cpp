@@ -65,9 +65,11 @@ constexpr u8 kTriggerLetGo = 30;
 constexpr u64 kSettleNs = 250'000'000;
 constexpr u64 kOpenRetryMs = 1000;
 // How long a call waits for the read it asked for, when the reader was free: a healthy pad is read
-// in far less, so the call returns what that read found. A reader that takes longer is not waited for.
+// in far less, so the call returns what that read found. A reader that takes longer is not waited
+// for.
 constexpr u64 kFreshReadWaitNs = 500'000;
-// A read under way for this long means a device is not answering: the pads then report nothing held.
+// A read under way for this long means a device is not answering: the pads then report nothing
+// held.
 constexpr u64 kStalledReadNs = 500'000'000;
 // How long Shutdown waits for the reader before it leaves it behind.
 constexpr auto kReaderExitWait = std::chrono::seconds(1);
@@ -194,13 +196,13 @@ i32 GetXInputSlot([[maybe_unused]] SDL_Gamepad* gamepad) {
   return -1;
 }
 
-// Keeps this library, and SDL with it, mapped: a reader left inside a device call returns into them.
+// Keeps this library, and SDL with it, mapped: a reader left inside a device call returns into
+// them.
 bool PinThisModule() {
 #if REX_PLATFORM_WIN32
   HMODULE module = nullptr;
-  return GetModuleHandleExW(
-             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-             reinterpret_cast<LPCWSTR>(&PinThisModule), &module) != 0;
+  return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                            reinterpret_cast<LPCWSTR>(&PinThisModule), &module) != 0;
 #else
   Dl_info info{};
   return dladdr(reinterpret_cast<const void*>(&PinThisModule), &info) && info.dli_fname &&
@@ -261,7 +263,8 @@ static_assert(SDL_GAMEPAD_BUTTON_SOUTH == 0);
 static_assert(SDL_GAMEPAD_BUTTON_DPAD_RIGHT == 14);
 
 // A stop can be refused once and taken a moment later, and nobody may ask again: on quit, or from a
-// paused title. So it is tried a few times. SDL takes a stop at once for a pad whose motors never ran.
+// paused title. So it is tried a few times. SDL takes a stop at once for a pad whose motors never
+// ran.
 bool StopMotors(SDL_Gamepad* gamepad) {
   for (int attempt = 1; !SDL_RumbleGamepad(gamepad, 0, 0, 0); ++attempt) {
     if (attempt == kStopTries) {
@@ -286,8 +289,8 @@ PadState ReadLevels(SDL_Gamepad* gamepad) {
   return state;
 }
 
-// Stops the motors, then closes. The close alone leaves them running while anyone else holds the pad
-// open.
+// Stops the motors, then closes. The close alone leaves them running while anyone else holds the
+// pad open.
 void StopAndClose(SDL_Gamepad* gamepad) {
   StopMotors(gamepad);
   SDL_CloseGamepad(gamepad);
@@ -311,10 +314,10 @@ std::atomic<int> g_starts_left_behind{0};
 
 }  // namespace
 
-// Who touches SDL: one reader (a thread of the driver's own, or the UI thread where SDL's own update
-// is on) and the teardown. Every SDL joystick and gamepad call takes SDL's joystick lock, which SDL
-// holds while it looks for new devices, and a device can keep that search waiting for a minute or
-// more. The title's calls therefore only read what the reader last published.
+// Who touches SDL: one reader (a thread of the driver's own, or the UI thread where SDL's own
+// update is on) and the teardown. Every SDL joystick and gamepad call takes SDL's joystick lock,
+// which SDL holds while it looks for new devices, and a device can keep that search waiting for a
+// minute or more. The title's calls therefore only read what the reader last published.
 struct SDL3InputDriver::State {
   struct Controller {
     SDL_Gamepad* sdl = nullptr;
@@ -376,7 +379,7 @@ struct SDL3InputDriver::State {
   std::mutex reader_mutex;
   std::condition_variable reader_wake;
   std::condition_variable reader_done;
-  u64 requested = 0;       // guarded by reader_mutex, as are the three below
+  u64 requested = 0;  // guarded by reader_mutex, as are the three below
   bool read_wanted = false;
   bool stop = false;
   bool exited = false;
@@ -476,8 +479,8 @@ std::unique_lock<std::mutex> SDL3InputDriver::State::DrainAndLock() {
 
 // The events say what changed; SDL's list says what is there. An event can name a pad that is gone
 // again by the time it is handled, a removal can come without GAMEPAD_REMOVED (SDL sends none when
-// it can no longer tell that the device was a gamepad) and an open can fail, so after any change the
-// controllers are matched against the list. SDL leaves ignored devices out of it.
+// it can no longer tell that the device was a gamepad) and an open can fail, so after any change
+// the controllers are matched against the list. SDL leaves ignored devices out of it.
 void SDL3InputDriver::State::ReconcileLocked() {
   if (!gamepad_up) {
     return;
@@ -564,9 +567,10 @@ bool SDL3InputDriver::State::OpenLocked(SDL_JoystickID instance) {
   controller.sdl = gamepad;
   controller.id = PadDeviceID{next_id++};
   controller.xinput_slot = GetXInputSlot(gamepad);
-  REXHID_INFO("SDL GamepadAdded: \"{}\", instance {}, VendorID(0x{:04X}), ProductID(0x{:04X}), slot {}",
-              SDL_GetGamepadName(gamepad), instance, SDL_GetGamepadVendor(gamepad),
-              SDL_GetGamepadProduct(gamepad), controller.xinput_slot);
+  REXHID_INFO(
+      "SDL GamepadAdded: \"{}\", instance {}, VendorID(0x{:04X}), ProductID(0x{:04X}), slot {}",
+      SDL_GetGamepadName(gamepad), instance, SDL_GetGamepadVendor(gamepad),
+      SDL_GetGamepadProduct(gamepad), controller.xinput_slot);
   if (controller.xinput_slot < 0 && SDL_GetGamepadPlayerIndex(gamepad) < 0) {
     i32 free_index = 0;
     while (std::ranges::any_of(controllers, [free_index](const Controller& other) {
@@ -582,7 +586,8 @@ bool SDL3InputDriver::State::OpenLocked(SDL_JoystickID instance) {
                         controller.state.right_trigger};
   controller.opened_ns = SDL_GetTicksNS();
   controller.reported = controller.state.buttons != 0 || controller.state.thumb_lx != 0 ||
-                        controller.state.thumb_rx != 0 || SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY) != 0 ||
+                        controller.state.thumb_rx != 0 ||
+                        SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY) != 0 ||
                         SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTY) != 0;
   controllers.push_back(controller);
   devices_dirty = true;
@@ -773,8 +778,8 @@ void SDL3InputDriver::State::VibrateRequested() {
     u64 number = 0;
     {
       std::lock_guard<std::mutex> published_guard(published_mutex);
-      const auto pad = std::ranges::find(published, id,
-                                         [](const Published& entry) { return entry.device.id; });
+      const auto pad =
+          std::ranges::find(published, id, [](const Published& entry) { return entry.device.id; });
       if (pad == published.end() || !pad->wanted_vibration) {
         continue;
       }
@@ -1034,13 +1039,13 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
         state->pending.reserve(64);
         SDL_AddEventWatch(&State::EventWatch, state.get());
 
-        // SDL's event loop reads the joysticks itself, and while any pad is open it wakes the UI
-        // thread every millisecond to do it, all session long. Only the guest reads pad state, and
-        // it does so once a frame from its own thread, so the driver reads them on demand
-        // (RefreshJoysticks) and the UI thread sleeps until a window event. The environment
-        // variable SDL_AUTO_UPDATE_JOYSTICKS outranks this call (SDL's rule for hints), so setting
-        // it to 1 brings the old behaviour back for a comparison. macOS keeps the UI thread's
-        // read: its joystick drivers are serviced by the thread that started SDL.
+    // SDL's event loop reads the joysticks itself, and while any pad is open it wakes the UI
+    // thread every millisecond to do it, all session long. Only the guest reads pad state, and
+    // it does so once a frame from its own thread, so the driver reads them on demand
+    // (RefreshJoysticks) and the UI thread sleeps until a window event. The environment
+    // variable SDL_AUTO_UPDATE_JOYSTICKS outranks this call (SDL's rule for hints), so setting
+    // it to 1 brings the old behaviour back for a comparison. macOS keeps the UI thread's
+    // read: its joystick drivers are serviced by the thread that started SDL.
 #if REX_PLATFORM_WIN32 || REX_PLATFORM_LINUX
         SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0");
 #endif
@@ -1090,9 +1095,9 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
           }
         }
         // The pads already there are listed before Initialize returns.
-        const bool read = state->on_demand && state->update_gate.TryBegin(
-                                                  SDL_GetTicksNS() + 1,
-                                                  JoystickUpdateGate::kGuestMinGapNs);
+        const bool read =
+            state->on_demand &&
+            state->update_gate.TryBegin(SDL_GetTicksNS() + 1, JoystickUpdateGate::kGuestMinGapNs);
         state->Service(read);
         REXHID_INFO("SDL input driver initialized (joystick reads: {})",
                     state->on_demand ? "on the driver's own thread" : "by SDL's event loop");
@@ -1192,8 +1197,7 @@ Result<PadSample> SDL3InputDriver::ReadDevice(PadDeviceID id) {
       if (stalled) {
         return PadSample{.available = false};
       }
-      return PadSample{
-          .state = pad.state, .number = pad.reads, .opening = pad.opening};
+      return PadSample{.state = pad.state, .number = pad.reads, .opening = pad.opening};
     }
   }
   return std::unexpected(NotConnected());

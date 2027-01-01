@@ -26,8 +26,8 @@ namespace rex::hid {
 inline constexpr memory::Tag kHID{6};
 
 /**
- * The buttons and triggers that were down when a pad was opened and have stayed down since. They are
- * levels, not presses. Whatever goes down later, or again, is not in it.
+ * The buttons and triggers that were down when a pad was opened and have stayed down since. They
+ * are levels, not presses. Whatever goes down later, or again, is not in it.
  */
 struct PadOpening {
   u16 buttons = 0;

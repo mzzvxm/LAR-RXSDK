@@ -337,7 +337,8 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a stop asked while the pad does not answer s
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
 }
 
-REX_TEST_CASE_METHOD(Fixture, "sdl3 a stop asked during the UI thread's turn gets a turn of its own",
+REX_TEST_CASE_METHOD(Fixture,
+                     "sdl3 a stop asked during the UI thread's turn gets a turn of its own",
                      "[hid][sdl3]") {
   const ReadByEventLoop by_event_loop;
   VirtualPad pad;
@@ -539,17 +540,13 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a remap leaves no button down under its old 
   Start();
   REQUIRE(FindPad());
   REQUIRE(SDL_SetJoystickVirtualButton(pad.stick, 0, true));
-  REQUIRE(WaitFor([this] {
-    return driver->ReadDevice(id)->state.buttons == rex::hid::kPadA;
-  }));
+  REQUIRE(WaitFor([this] { return driver->ReadDevice(id)->state.buttons == rex::hid::kPadA; }));
 
   char guid[64] = {};
   SDL_GUIDToString(SDL_GetJoystickGUIDForID(pad.instance), guid, sizeof(guid));
   const std::string mapping = std::string(guid) + "," + kPadName + ",a:b1,b:b0,leftx:a0,lefty:a1,";
   REQUIRE(SDL_SetGamepadMapping(pad.instance, mapping.c_str()));
-  CHECK(WaitFor([this] {
-    return driver->ReadDevice(id)->state.buttons == rex::hid::kPadB;
-  }));
+  CHECK(WaitFor([this] { return driver->ReadDevice(id)->state.buttons == rex::hid::kPadB; }));
   REQUIRE(SDL_SetJoystickVirtualButton(pad.stick, 0, false));
   CHECK(WaitFor([this] { return driver->ReadDevice(id)->state.buttons == 0; }));
   driver->Shutdown();

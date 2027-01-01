@@ -150,8 +150,7 @@ struct Fixture {
 
 }  // namespace
 
-REX_TEST_CASE_METHOD(Fixture, "sdl3 a healthy pad is read by the call that asks",
-                     "[hid][sdl3]") {
+REX_TEST_CASE_METHOD(Fixture, "sdl3 a healthy pad is read by the call that asks", "[hid][sdl3]") {
   if (SDL_GetHintBoolean(SDL_HINT_AUTO_UPDATE_JOYSTICKS, true)) {
     driver->Shutdown();
     SKIP("SDL's own joystick update is on: the UI thread reads, not the driver's reader");

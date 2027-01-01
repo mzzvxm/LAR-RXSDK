@@ -86,8 +86,8 @@ struct InputSystem::State {
   std::array<bool, detail::kMaxUsers> connected{};
   std::array<u16, detail::kMaxUsers> consumed{};
   /**
-   * What the pads of a user that cannot be read last added, and the buttons seen on them. Keystrokes
-   * and consumed buttons count these as still there.
+   * What the pads of a user that cannot be read last added, and the buttons seen on them.
+   * Keystrokes and consumed buttons count these as still there.
    */
   std::array<rex::hid::PadState, detail::kMaxUsers> unreadable_state{};
   std::array<u16, detail::kMaxUsers> unreadable_held{};
@@ -308,7 +308,8 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
     const bool physical = device != nullptr && !device->synthetic;
     const bool gate_buttons = physical && device->pad.identity.xinput_slot < 0;
     if (physical) {
-      const detail::TouchGateResult gate_result = device->gate.Apply(*state, gate_buttons, sample->number, sample->opening);
+      const detail::TouchGateResult gate_result =
+          device->gate.Apply(*state, gate_buttons, sample->number, sample->opening);
       if (gate_result.left_held || gate_result.right_held) {
         const char* which = (gate_result.left_held && gate_result.right_held)
                                 ? "left and right sticks"
@@ -775,8 +776,7 @@ void InputSystem::ReleaseUIBlock() {
       state.RefreshDevicesLocked(events);
       for (u32 user = 0; user < detail::kMaxUsers; ++user) {
         if (auto raw = state.ReadRawLocked(user)) {
-          state.consumed[user] |=
-              static_cast<u16>(raw->buttons | state.unreadable_held[user]);
+          state.consumed[user] |= static_cast<u16>(raw->buttons | state.unreadable_held[user]);
         }
       }
     }
