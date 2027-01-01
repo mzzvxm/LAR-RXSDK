@@ -83,18 +83,6 @@ struct Device {
 // Static: a reader left behind by Shutdown may still be inside it.
 Device g_device;
 
-template <typename Condition>
-bool WaitFor(Condition&& condition) {
-  const auto until = Clock::now() + std::chrono::seconds(3);
-  while (!condition()) {
-    if (Clock::now() > until) {
-      return false;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
-  return true;
-}
-
 class Context final : public rex::IDriverContext {
  public:
   rex::ISettingsRegistry& GetSettingsRegistry() override { return REX_SETTINGS(); }
@@ -197,8 +185,38 @@ struct Fixture {
     REQUIRE(driver);
   }
 
+  /**
+   * Waits for a condition. Where SDL's event loop does the reading (macOS), the test's thread is
+   * the UI thread, so the posted turns are run as it waits.
+   */
+  template <typename Condition>
+  bool WaitFor(Condition&& condition) {
+    const auto until = Clock::now() + std::chrono::seconds(3);
+    while (!condition()) {
+      if (Clock::now() > until) {
+        return false;
+      }
+      Turn(std::chrono::milliseconds(5));
+    }
+    return true;
+  }
+
+  void Turn(std::chrono::milliseconds pause) {
+    std::this_thread::sleep_for(pause);
+    context.RunPosted();
+  }
+
+  /** Skips a test of the driver's own reader thread where there is none. */
+  void NeedReaderThread() {
+    if (SDL_GetHintBoolean(SDL_HINT_AUTO_UPDATE_JOYSTICKS, true)) {
+      driver->Shutdown();
+      SKIP("SDL's own joystick update is on: the driver has no reader thread here");
+    }
+  }
+
   /** Has the reader stuck in the device, as it is when a pad stops answering. */
   void StopAnswering() {
+    NeedReaderThread();
     g_device.stop_answering = true;
     REQUIRE(WaitFor([this] {
       static_cast<void>(driver->GetDeviceRevision());
@@ -254,7 +272,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad is opened with what SDL already knows 
   u64 number = *first->number;
   const auto until = Clock::now() + std::chrono::seconds(2);
   while (number < *first->number + 2 && Clock::now() < until) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    Turn(std::chrono::milliseconds(10));
     const auto next = driver->ReadDevice(id);
     REQUIRE(next.has_value());
     number = next->number.value_or(0);
@@ -263,14 +281,14 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad is opened with what SDL already knows 
 
   // Let go and pressed again, it is a press like any other.
   REQUIRE(SDL_SetJoystickVirtualButton(pad.stick, SDL_GAMEPAD_BUTTON_SOUTH, false));
-  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  Turn(std::chrono::milliseconds(20));
   static_cast<void>(driver->ReadDevice(id));
-  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  Turn(std::chrono::milliseconds(20));
   CHECK(driver->ReadDevice(id)->opening->buttons == 0);
   REQUIRE(SDL_SetJoystickVirtualButton(pad.stick, SDL_GAMEPAD_BUTTON_SOUTH, true));
-  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  Turn(std::chrono::milliseconds(20));
   static_cast<void>(driver->ReadDevice(id));
-  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  Turn(std::chrono::milliseconds(20));
   CHECK(driver->TakeDevicePresses(id) == rex::hid::kPadA);
   driver->Shutdown();
 }
@@ -422,7 +440,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad that has said nothing has no reads cou
   const auto quiet_until = Clock::now() + std::chrono::milliseconds(100);
   while (Clock::now() < quiet_until) {
     CHECK(driver->ReadDevice(id)->number == 0);
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    Turn(std::chrono::milliseconds(5));
   }
   // The first report ends it at once.
   REQUIRE(SDL_SetJoystickVirtualAxis(pad.stick, SDL_GAMEPAD_AXIS_LEFTX, 18000));
@@ -462,6 +480,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a start waiting for SDL is not sent after a 
   VirtualPad pad;
   Start();
   REQUIRE(FindPad());
+  NeedReaderThread();
   SDL_LockJoysticks();  // someone else is inside SDL
   static_cast<void>(driver->SetDeviceVibration(id, {0x4000, 0x4000}));
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
